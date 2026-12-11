@@ -153,14 +153,19 @@ export async function checkGitHubUpdate(githubRepo: string): Promise<UpdateCheck
     const hasUpdate = latestVersion ? compareSemver(latestVersion, currentVersion) > 0 : false;
 
     const assets = Array.isArray(data.assets) ? data.assets : [];
+    const validExeAssets = assets.filter(
+      (a) =>
+        typeof a.name === 'string' &&
+        a.name.toLowerCase().endsWith('.exe') &&
+        !a.name.toLowerCase().includes('uninstall') &&
+        typeof a.browser_download_url === 'string' &&
+        isAllowedGitHubUrl(a.browser_download_url)
+    );
     const exeAsset =
-      assets.find(
-        (a) =>
-          typeof a.name === 'string' &&
-          a.name.toLowerCase().endsWith('.exe') &&
-          typeof a.browser_download_url === 'string' &&
-          isAllowedGitHubUrl(a.browser_download_url)
-      ) || null;
+      validExeAssets.find((a) => /win-x64\.exe$/i.test(a.name || '')) ||
+      validExeAssets.find((a) => /x64\.exe$/i.test(a.name || '')) ||
+      validExeAssets[0] ||
+      null;
 
     return {
       checkedAt,

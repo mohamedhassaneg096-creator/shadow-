@@ -66,17 +66,21 @@ let activeScanPromise: Promise<ToolsStoreData> | null = null;
 
 function resolveIconPath(): string {
   const appPath = app.getAppPath();
-  const candidates = [
-    path.join(appPath, 'assets', 'icon.png'),
-    path.join(__dirname, '..', 'assets', 'icon.png'),
-    path.join(process.resourcesPath || '', 'assets', 'icon.png'),
+  const preferred = process.platform === 'win32' ? ['icon.ico', 'icon.png'] : ['icon.png'];
+  const baseDirs = [
+    path.join(appPath, 'assets'),
+    path.join(__dirname, '..', 'assets'),
+    path.join(process.resourcesPath || '', 'assets'),
   ];
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
+  for (const fileName of preferred) {
+    for (const dir of baseDirs) {
+      const candidate = path.join(dir, fileName);
+      if (dir && fs.existsSync(candidate)) {
+        return candidate;
+      }
     }
   }
-  return candidates[0];
+  return path.join(baseDirs[0], preferred[0]);
 }
 
 function getAppNativeIcon(): Electron.NativeImage {
