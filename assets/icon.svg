@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A2234" />
+      <stop offset="100%" stop-color="#0B0F17" />
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="176" y1="136" x2="368" y2="376" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="55%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <linearGradient id="bladeGrad" x1="140" y1="140" x2="270" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Rounded Studio Squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" />
+  <rect x="26" y="26" width="460" height="460" rx="106" stroke="#334155" stroke-opacity="0.7" stroke-width="4" />
+
+  <!-- Subtle Timeline Frame Guides -->
+  <rect x="76" y="88" width="360" height="336" rx="44" stroke="#1E293B" stroke-width="3" />
+  <line x1="120" y1="114" x2="156" y2="114" stroke="#334155" stroke-width="6" stroke-linecap="round" />
+  <line x1="174" y1="114" x2="210" y2="114" stroke="#334155" stroke-width="6" stroke-linecap="round" />
+  <line x1="356" y1="398" x2="392" y2="398" stroke="#334155" stroke-width="6" stroke-linecap="round" />
+  <line x1="302" y1="398" x2="338" y2="398" stroke="#334155" stroke-width="6" stroke-linecap="round" />
+
+  <!-- Geometric Aperture / Frame Mark (Left Chevron + Play Prism) -->
+  <path
+    d="M148 164C148 152.954 156.954 144 168 144H184C191.5 144 198.4 148.2 201.8 154.9L244 238C247.5 244.9 247.5 253.1 244 260L201.8 343.1C198.4 349.8 191.5 354 184 354H168C156.954 354 148 345.046 148 334V164Z"
+    fill="url(#bladeGrad)"
+  />
+
+  <!-- Primary Cobalt Play Prism -->
+  <path
+    d="M236 164.5C236 151.95 249.85 144.33 260.45 151.05L378.2 225.7C388.05 231.94 388.05 246.31 378.2 252.55L260.45 327.2C249.85 333.92 236 326.3 236 313.75V164.5Z"
+    transform="translate(0 17)"
+    fill="url(#accentGrad)"
+  />
+
+  <!-- Precision Corner Accent -->
+  <rect x="356" y="110" width="36" height="8" rx="4" fill="#3B82F6" />
+</svg>

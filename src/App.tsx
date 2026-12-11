@@ -1,0 +1,275 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import { BrainsView } from './components/BrainsView';
+import { BrowserNotice } from './components/BrowserNotice';
+import { SettingsView } from './components/SettingsView';
+import { ActiveTab, Sidebar } from './components/Sidebar';
+import { ToolsView } from './components/ToolsView';
+import type {
+  AgentId,
+  AppSettings,
+  AppStateSnapshot,
+  BrainProfileInput,
+  BrainRoleSelection,
+  BrainsSnapshot,
+  McpServerState,
+  ToolId,
+  ToolsStoreData,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
+} from './types/electron';
+
+export default function App() {
+  const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('tools');
+  const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
+  const [brains, setBrains] = useState<BrainsSnapshot | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
+  const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
+
+  const refreshInitialState = useCallback(async () => {
+    if (!window.electronAPI) return;
+    try {
+      const [state, brainsState] = await Promise.all([
+        window.electronAPI.getInitialState(),
+        window.electronAPI.getBrainsState(),
+      ]);
+      setSnapshot(state);
+      setBrains(brainsState);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'تعذر قراءة حالة النظام');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!window.electronAPI) return;
+    void refreshInitialState();
+
+    const unsubProgress = window.electronAPI.onScanProgress((progress) => {
+      setSnapshot((prev) => (prev ? { ...prev, scanProgress: progress } : prev));
+    });
+
+    const unsubTools = window.electronAPI.onToolsUpdated((toolsData: ToolsStoreData) => {
+      setSnapshot((prev) => (prev ? { ...prev, toolsData } : prev));
+      void refreshInitialState();
+    });
+
+    const unsubSettings = window.electronAPI.onSettingsUpdated((settings: AppSettings) => {
+      setSnapshot((prev) => (prev ? { ...prev, settings } : prev));
+    });
+
+    const unsubBrains = window.electronAPI.onBrainsUpdated((nextBrains: BrainsSnapshot) => {
+      setBrains(nextBrains);
+    });
+
+    const unsubMcp = window.electronAPI.onMcpUpdated((nextMcp: McpServerState) => {
+      setBrains((prev) => (prev ? { ...prev, mcp: nextMcp } : prev));
+    });
+
+    const unsubUpdateProgress = window.electronAPI.onUpdateDownloadProgress((prog) => {
+      setUpdateDownload(prog);
+    });
+
+    return () => {
+      unsubProgress();
+      unsubTools();
+      unsubSettings();
+      unsubBrains();
+      unsubMcp();
+      unsubUpdateProgress();
+    };
+  }, [refreshInitialState]);
+
+  const handleRescanAll = async () => {
+    if (!window.electronAPI) return;
+    const updated = await window.electronAPI.rescanAllTools();
+    setSnapshot((prev) => (prev ? { ...prev, toolsData: updated } : prev));
+    await refreshInitialState();
+  };
+
+  const handlePickManualPath = async (toolId: ToolId) => {
+    if (!window.electronAPI) return;
+    const updatedRecord = await window.electronAPI.pickAndVerifyToolPath(toolId);
+    if (!updatedRecord) return;
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        toolsData: {
+          ...prev.toolsData,
+          tools: {
+            ...prev.toolsData.tools,
+            [toolId]: updatedRecord,
+          },
+        },
+      };
+    });
+    await refreshInitialState();
+  };
+
+  const handleSaveSettings = async (partial: Partial<AppSettings>) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.saveSettings(partial);
+    setSnapshot((prev) => (prev ? { ...prev, settings: next } : prev));
+  };
+
+  const handleCopyReport = async (): Promise<boolean> => {
+    if (!window.electronAPI) return false;
+    const res = await window.electronAPI.copyDiagnosticReport();
+    return res.ok;
+  };
+
+  const handleSaveBrainProfile = async (input: BrainProfileInput) => {
+    const next = await window.electronAPI!.saveBrainProfile(input);
+    setBrains(next);
+    return next;
+  };
+
+  const handleDeleteBrainProfile = async (id: string) => {
+    const next = await window.electronAPI!.deleteBrainProfile(id);
+    setBrains(next);
+    return next;
+  };
+
+  const handleTestBrainProfile = async (id: string) => {
+    if (!window.electronAPI) return;
+    const res = await window.electronAPI.testBrainProfile(id);
+    setBrains(res.snapshot);
+  };
+
+  const handleSetBrainRoles = async (roles: BrainRoleSelection) => {
+    if (!window.electronAPI) return { ok: false, error: 'غير متاح' };
+    const res = await window.electronAPI.setBrainRoles(roles);
+    setBrains(res.snapshot);
+    return { ok: res.ok, error: res.error };
+  };
+
+  const handleRegenerateMcpToken = async () => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.regenerateMcpToken();
+    setBrains(next);
+  };
+
+  const handleCopyAgentSetup = async (agentId: AgentId): Promise<boolean> => {
+    if (!window.electronAPI) return false;
+    const res = await window.electronAPI.copyAgentSetup(agentId);
+    return res.ok;
+  };
+
+  const handleCopyMcpToken = async (): Promise<boolean> => {
+    if (!window.electronAPI) return false;
+    const res = await window.electronAPI.copyMcpToken();
+    return res.ok;
+  };
+
+  const handleCheckUpdates = async (githubRepo: string) => {
+    if (!window.electronAPI) return;
+    setUpdateDownload(null);
+    const result = await window.electronAPI.checkForUpdates(githubRepo);
+    setUpdateCheck(result);
+    setSnapshot((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, githubRepo: githubRepo.trim() } } : prev
+    );
+  };
+
+  const handleDownloadUpdate = async (downloadUrl: string, assetName: string) => {
+    if (!window.electronAPI) return;
+    const res = await window.electronAPI.downloadUpdate(downloadUrl, assetName);
+    if (!res.ok && res.error) {
+      setUpdateDownload({
+        downloading: false,
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: null,
+        filePath: null,
+        error: res.error,
+      });
+    }
+  };
+
+  const handleInstallUpdate = async (filePath: string) => {
+    if (!window.electronAPI) return;
+    const res = await window.electronAPI.installUpdate(filePath);
+    if (!res.ok && res.error) {
+      throw new Error(res.error);
+    }
+  };
+
+  const handleOpenReleasePage = async (releaseUrl: string) => {
+    if (!window.electronAPI) return;
+    await window.electronAPI.openReleasePage(releaseUrl);
+  };
+
+  const workingCount = snapshot
+    ? Object.values(snapshot.toolsData.tools).filter((t) => t.status === 'working').length
+    : null;
+  const totalCount = snapshot ? Object.keys(snapshot.toolsData.tools).length : null;
+  const connectedAgentsCount = brains
+    ? brains.mcp.agents.filter((a) => a.connected).length
+    : null;
+
+  return (
+    <div className="h-screen w-full flex bg-[#0B0F17] text-slate-100 overflow-hidden">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        isDesktop={isElectron}
+        workingCount={workingCount}
+        totalCount={totalCount}
+        connectedAgentsCount={connectedAgentsCount}
+      />
+
+      <main className="flex-1 overflow-y-auto px-8 py-7">
+        <div className="max-w-5xl mx-auto">
+          {!isElectron ? (
+            <BrowserNotice />
+          ) : loadError ? (
+            <div className="rounded-xl border border-red-500/30 bg-red-950/20 p-6 text-sm text-red-200">
+              {loadError}
+            </div>
+          ) : !snapshot || !brains ? (
+            <div className="flex items-center justify-center py-24 text-sm text-slate-400 gap-3">
+              <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
+              <span>جاري تهيئة البيئة وقراءة مواصفات الجهاز...</span>
+            </div>
+          ) : activeTab === 'tools' ? (
+            <ToolsView
+              toolsData={snapshot.toolsData}
+              scanProgress={snapshot.scanProgress}
+              onRescanAll={handleRescanAll}
+              onPickManualPath={handlePickManualPath}
+              onCopyReport={handleCopyReport}
+            />
+          ) : activeTab === 'brains' ? (
+            <BrainsView
+              brains={brains}
+              onSaveProfile={handleSaveBrainProfile}
+              onDeleteProfile={handleDeleteBrainProfile}
+              onTestProfile={handleTestBrainProfile}
+              onSetRoles={handleSetBrainRoles}
+              onRegenerateMcpToken={handleRegenerateMcpToken}
+              onCopyAgentSetup={handleCopyAgentSetup}
+              onCopyMcpToken={handleCopyMcpToken}
+            />
+          ) : (
+            <SettingsView
+              hardware={snapshot.hardware}
+              settings={snapshot.settings}
+              appVersion={snapshot.appVersion}
+              models={snapshot.toolsData.tools.whisper_models?.models || []}
+              recommendedModelId={snapshot.recommendedModelId}
+              updateCheck={updateCheck}
+              updateDownload={updateDownload}
+              onSaveSettings={handleSaveSettings}
+              onCheckUpdates={handleCheckUpdates}
+              onDownloadUpdate={handleDownloadUpdate}
+              onInstallUpdate={handleInstallUpdate}
+              onOpenReleasePage={handleOpenReleasePage}
+            />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

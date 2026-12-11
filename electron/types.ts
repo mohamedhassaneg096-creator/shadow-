@@ -1,0 +1,222 @@
+export type ToolId =
+  | 'nodejs'
+  | 'ffmpeg'
+  | 'ffprobe'
+  | 'python'
+  | 'hyperframes'
+  | 'whisperx'
+  | 'faster_whisper'
+  | 'auto_editor'
+  | 'manim'
+  | 'whisper_models';
+
+export type ToolStatus = 'working' | 'broken' | 'missing';
+
+export interface DetectedWhisperModel {
+  id: string;
+  displayName: string;
+  source: 'huggingface' | 'whisper' | 'custom';
+  path: string;
+  sizeBytes: number;
+}
+
+export interface ToolRecord {
+  id: ToolId;
+  name: string;
+  purpose: string;
+  status: ToolStatus;
+  path: string | null;
+  version: string | null;
+  error: string | null;
+  checkedAt: string | null;
+  source: 'auto' | 'manual' | 'cached';
+  models?: DetectedWhisperModel[];
+}
+
+export interface ToolsStoreData {
+  version: 1;
+  lastFullScanAt: string | null;
+  tools: Record<ToolId, ToolRecord>;
+}
+
+export interface GpuInfo {
+  name: string;
+  vramMB: number | null;
+  vendor: string | null;
+}
+
+export interface HardwareInfo {
+  cpuModel: string;
+  physicalCores: number | null;
+  logicalCores: number;
+  totalRamBytes: number;
+  freeRamBytes: number;
+  gpus: GpuInfo[];
+  platform: string;
+  osRelease: string;
+  arch: string;
+}
+
+export type PerformanceMode = 'quiet' | 'balanced' | 'max';
+
+export interface AppSettings {
+  performanceMode: PerformanceMode;
+  cpuThreads: number;
+  ramLimitPercent: number;
+  gpuLimitPercent: number;
+  parallelJobs: number;
+  useGpu: boolean;
+  selectedWhisperModel: string | null;
+  startWithWindows: boolean;
+  githubRepo: string;
+}
+
+export interface UpdateCheckResult {
+  checkedAt: string;
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  releaseUrl: string | null;
+  assetName: string | null;
+  assetSizeBytes: number | null;
+  downloadUrl: string | null;
+  error: string | null;
+}
+
+export interface UpdateDownloadProgress {
+  downloading: boolean;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  filePath: string | null;
+  error: string | null;
+}
+
+export interface ScanProgressEvent {
+  inProgress: boolean;
+  currentToolId: ToolId | null;
+  currentToolName: string | null;
+  completed: number;
+  total: number;
+}
+
+// --- Phase A: Brains & MCP Types ---
+
+export type BrainProvider =
+  | 'gemini'
+  | 'openrouter'
+  | 'freellmapi'
+  | 'openai_compatible';
+
+export interface BrainTestResult {
+  testedAt: string;
+  ok: boolean;
+  error: string | null;
+  canSeeImages: boolean;
+  imageNote: string | null;
+  canSeeVideo: boolean;
+  videoNote: string | null;
+  latencyMs: number;
+}
+
+export interface BrainProfilePublic {
+  id: string;
+  name: string;
+  provider: BrainProvider;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+  maskedKey: string | null;
+  testResult: BrainTestResult | null;
+}
+
+export interface BrainProfileInput {
+  id?: string;
+  name: string;
+  provider: BrainProvider;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearKey?: boolean;
+}
+
+export interface BrainRoleSelection {
+  planner: string | null;
+  reviewer: string | null;
+}
+
+export type AgentId = 'manus' | 'claude_code' | 'codex' | 'opencode' | 'other';
+
+export interface AgentStatusRecord {
+  id: AgentId;
+  name: string;
+  connected: boolean;
+  supportsVision: boolean;
+  lastSeenAt: string | null;
+  lastMethod: string | null;
+  clientName: string | null;
+  callCount: number;
+}
+
+export interface McpServerState {
+  running: boolean;
+  host: '127.0.0.1';
+  port: number;
+  token: string;
+  error: string | null;
+  agents: AgentStatusRecord[];
+}
+
+export interface BrainsSnapshot {
+  profiles: BrainProfilePublic[];
+  roles: BrainRoleSelection;
+  mcp: McpServerState;
+}
+
+export interface AppStateSnapshot {
+  toolsData: ToolsStoreData;
+  hardware: HardwareInfo;
+  settings: AppSettings;
+  recommendedModelId: string | null;
+  scanProgress: ScanProgressEvent;
+  userDataPath: string;
+  appVersion: string;
+}
+
+export interface ElectronAPI {
+  getInitialState: () => Promise<AppStateSnapshot>;
+  rescanAllTools: () => Promise<ToolsStoreData>;
+  pickAndVerifyToolPath: (toolId: ToolId) => Promise<ToolRecord | null>;
+  saveSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
+  copyDiagnosticReport: () => Promise<{ ok: boolean; report: string }>;
+  onScanProgress: (callback: (event: ScanProgressEvent) => void) => () => void;
+  onToolsUpdated: (callback: (toolsData: ToolsStoreData) => void) => () => void;
+  onSettingsUpdated: (callback: (settings: AppSettings) => void) => () => void;
+
+  // Phase A: Brains & MCP
+  getBrainsState: () => Promise<BrainsSnapshot>;
+  saveBrainProfile: (input: BrainProfileInput) => Promise<BrainsSnapshot>;
+  deleteBrainProfile: (id: string) => Promise<BrainsSnapshot>;
+  testBrainProfile: (id: string) => Promise<{ snapshot: BrainsSnapshot; result: BrainTestResult }>;
+  setBrainRoles: (
+    roles: BrainRoleSelection
+  ) => Promise<{ ok: boolean; error?: string; snapshot: BrainsSnapshot }>;
+  regenerateMcpToken: () => Promise<BrainsSnapshot>;
+  copyAgentSetup: (agentId: AgentId) => Promise<{ ok: boolean; text: string }>;
+  copyMcpToken: () => Promise<{ ok: boolean }>;
+  onBrainsUpdated: (callback: (snapshot: BrainsSnapshot) => void) => () => void;
+  onMcpUpdated: (callback: (mcp: McpServerState) => void) => () => void;
+
+  // GitHub Updates
+  checkForUpdates: (githubRepo: string) => Promise<UpdateCheckResult>;
+  downloadUpdate: (
+    downloadUrl: string,
+    assetName: string
+  ) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  installUpdate: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  openReleasePage: (releaseUrl: string) => Promise<{ ok: boolean }>;
+  onUpdateDownloadProgress: (callback: (progress: UpdateDownloadProgress) => void) => () => void;
+}

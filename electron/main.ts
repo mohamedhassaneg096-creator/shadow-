@@ -1,0 +1,538 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Tray } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  assignBrainRoles,
+  getBrainsSnapshot,
+  getMcpCredentials,
+  regenerateMcpTokenInStore,
+  removeBrainProfile,
+  testBrainProfileById,
+  upsertBrainProfile,
+} from './brains';
+import {
+  buildDiagnosticReport,
+  runFullToolScan,
+  runIncrementalToolScan,
+  verifyManualPath,
+} from './detector';
+import { detectHardwareInfo, recommendWhisperModel } from './hardware';
+import { buildAgentSetupText, LocalMcpServer } from './mcpServer';
+import {
+  createEmptyToolsStore,
+  loadSettings,
+  loadToolsStore,
+  saveSettings,
+  saveToolsStore,
+  TOOL_DEFINITIONS,
+} from './store';
+import {
+  checkGitHubUpdate,
+  downloadGitHubUpdate,
+  launchDownloadedInstaller,
+  openSafeReleaseUrl,
+} from './updater';
+import type {
+  AgentId,
+  AppSettings,
+  AppStateSnapshot,
+  BrainProfileInput,
+  BrainRoleSelection,
+  BrainsSnapshot,
+  HardwareInfo,
+  McpServerState,
+  ScanProgressEvent,
+  ToolId,
+  ToolsStoreData,
+  UpdateDownloadProgress,
+} from './types';
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let mcpServer: LocalMcpServer | null = null;
+
+let cachedHardware: HardwareInfo | null = null;
+let cachedTools: ToolsStoreData = createEmptyToolsStore();
+let cachedSettings: AppSettings | null = null;
+let currentScanProgress: ScanProgressEvent = {
+  inProgress: false,
+  currentToolId: null,
+  currentToolName: null,
+  completed: 0,
+  total: 0,
+};
+let activeScanPromise: Promise<ToolsStoreData> | null = null;
+
+function resolveIconPath(): string {
+  const appPath = app.getAppPath();
+  const candidates = [
+    path.join(appPath, 'assets', 'icon.png'),
+    path.join(__dirname, '..', 'assets', 'icon.png'),
+    path.join(process.resourcesPath || '', 'assets', 'icon.png'),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return candidates[0];
+}
+
+function getAppNativeIcon(): Electron.NativeImage {
+  const iconPath = resolveIconPath();
+  return nativeImage.createFromPath(iconPath);
+}
+
+function showMainWindow(): void {
+  if (!mainWindow) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function broadcastScanProgress(event: ScanProgressEvent): void {
+  currentScanProgress = event;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('tools:scan-progress', event);
+  }
+}
+
+function broadcastToolsUpdated(toolsData: ToolsStoreData): void {
+  cachedTools = toolsData;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('tools:updated', toolsData);
+  }
+}
+
+function broadcastSettingsUpdated(settings: AppSettings): void {
+  cachedSettings = settings;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('settings:updated', settings);
+  }
+}
+
+function broadcastBrainsUpdated(snapshot: BrainsSnapshot): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('brains:updated', snapshot);
+  }
+}
+
+function broadcastMcpUpdated(mcpState: McpServerState): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mcp:updated', mcpState);
+  }
+}
+
+function getCurrentMcpState(): McpServerState {
+  if (mcpServer) {
+    return mcpServer.getState();
+  }
+  const creds = getMcpCredentials();
+  return {
+    running: false,
+    host: '127.0.0.1',
+    port: creds.port,
+    token: creds.token,
+    error: null,
+    agents: [
+      { id: 'manus', name: 'Manus', connected: false, supportsVision: false, lastSeenAt: null, lastMethod: null, clientName: null, callCount: 0 },
+      { id: 'claude_code', name: 'Claude Code', connected: false, supportsVision: false, lastSeenAt: null, lastMethod: null, clientName: null, callCount: 0 },
+      { id: 'codex', name: 'Codex', connected: false, supportsVision: false, lastSeenAt: null, lastMethod: null, clientName: null, callCount: 0 },
+      { id: 'opencode', name: 'OpenCode', connected: false, supportsVision: false, lastSeenAt: null, lastMethod: null, clientName: null, callCount: 0 },
+      { id: 'other', name: 'وكيل آخر', connected: false, supportsVision: false, lastSeenAt: null, lastMethod: null, clientName: null, callCount: 0 },
+    ],
+  };
+}
+
+async function ensureHardwareLoaded(): Promise<HardwareInfo> {
+  if (!cachedHardware) {
+    cachedHardware = await detectHardwareInfo();
+  }
+  return cachedHardware;
+}
+
+async function ensureSettingsLoaded(): Promise<AppSettings> {
+  const hardware = await ensureHardwareLoaded();
+  const models = cachedTools.tools.whisper_models?.models || [];
+  const recommended = recommendWhisperModel(models, hardware);
+
+  if (!cachedSettings) {
+    cachedSettings = loadSettings(hardware, recommended);
+  } else if (
+    recommended &&
+    (!cachedSettings.selectedWhisperModel ||
+      !models.some((m) => m.id === cachedSettings!.selectedWhisperModel))
+  ) {
+    cachedSettings = { ...cachedSettings, selectedWhisperModel: recommended };
+    saveSettings(cachedSettings);
+    broadcastSettingsUpdated(cachedSettings);
+  }
+
+  return cachedSettings;
+}
+
+async function startStartupScanIfNeeded(): Promise<void> {
+  if (activeScanPromise) return;
+
+  const existing = loadToolsStore();
+  if (existing) {
+    cachedTools = existing;
+    broadcastToolsUpdated(existing);
+    activeScanPromise = runIncrementalToolScan(existing, broadcastScanProgress)
+      .then(async (updated) => {
+        saveToolsStore(updated);
+        broadcastToolsUpdated(updated);
+        await ensureSettingsLoaded();
+        return updated;
+      })
+      .finally(() => {
+        activeScanPromise = null;
+      });
+  } else {
+    activeScanPromise = runFullToolScan(broadcastScanProgress)
+      .then(async (fresh) => {
+        saveToolsStore(fresh);
+        broadcastToolsUpdated(fresh);
+        await ensureSettingsLoaded();
+        return fresh;
+      })
+      .finally(() => {
+        activeScanPromise = null;
+      });
+  }
+}
+
+async function startMcpServer(): Promise<void> {
+  if (mcpServer) return;
+  const creds = getMcpCredentials();
+  mcpServer = new LocalMcpServer(creds.token, creds.port, {
+    getToolsData: () => cachedTools,
+    getHardware: ensureHardwareLoaded,
+    getSettings: ensureSettingsLoaded,
+    onStateChanged: (state) => broadcastMcpUpdated(state),
+  });
+  await mcpServer.start();
+}
+
+function createTray(): void {
+  if (tray) return;
+  const icon = getAppNativeIcon();
+  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+  tray.setToolTip('VideoStudio');
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'فتح',
+      click: () => showMainWindow(),
+    },
+    { type: 'separator' },
+    {
+      label: 'خروج',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(menu);
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+}
+
+function createMainWindow(): void {
+  const icon = getAppNativeIcon();
+
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    title: 'VideoStudio',
+    backgroundColor: '#0B0F17',
+    icon: icon.isEmpty() ? undefined : icon,
+    autoHideMenuBar: true,
+    show: !process.argv.includes('--hidden'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    void mainWindow.loadURL(devServerUrl);
+  } else {
+    const indexHtml = path.join(__dirname, '..', 'dist', 'index.html');
+    void mainWindow.loadFile(indexHtml);
+  }
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('app:get-initial-state', async (): Promise<AppStateSnapshot> => {
+    const existing = loadToolsStore();
+    if (existing && !activeScanPromise) {
+      cachedTools = existing;
+    }
+
+    const hardware = await ensureHardwareLoaded();
+    const settings = await ensureSettingsLoaded();
+    const models = cachedTools.tools.whisper_models?.models || [];
+    const recommendedModelId = recommendWhisperModel(models, hardware);
+
+    return {
+      toolsData: cachedTools,
+      hardware,
+      settings,
+      recommendedModelId,
+      scanProgress: currentScanProgress,
+      userDataPath: app.getPath('userData'),
+      appVersion: app.getVersion(),
+    };
+  });
+
+  ipcMain.handle('tools:rescan-all', async (): Promise<ToolsStoreData> => {
+    if (activeScanPromise) {
+      return activeScanPromise;
+    }
+    activeScanPromise = runFullToolScan(broadcastScanProgress)
+      .then(async (fresh) => {
+        saveToolsStore(fresh);
+        broadcastToolsUpdated(fresh);
+        await ensureSettingsLoaded();
+        return fresh;
+      })
+      .finally(() => {
+        activeScanPromise = null;
+      });
+    return activeScanPromise;
+  });
+
+  ipcMain.handle('tools:pick-manual-path', async (_event, toolId: ToolId) => {
+    if (!mainWindow) return null;
+    const isFolderPicker = toolId === 'whisper_models';
+    const def = TOOL_DEFINITIONS[toolId];
+
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: isFolderPicker
+        ? `اختر مجلد ${def.name}`
+        : `اختر المسار التنفيذي لأداة ${def.name}`,
+      properties: isFolderPicker ? ['openDirectory'] : ['openFile'],
+      filters: isFolderPicker
+        ? undefined
+        : process.platform === 'win32'
+          ? [
+              { name: 'البرامج والملفات التنفيذية', extensions: ['exe', 'cmd', 'bat', 'js', 'mjs', 'cjs'] },
+              { name: 'جميع الملفات', extensions: ['*'] },
+            ]
+          : [{ name: 'جميع الملفات', extensions: ['*'] }],
+    });
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+
+    const chosenPath = result.filePaths[0];
+    const verified = await verifyManualPath(toolId, chosenPath);
+
+    const nextStore: ToolsStoreData = {
+      ...cachedTools,
+      tools: {
+        ...cachedTools.tools,
+        [toolId]: verified,
+      },
+    };
+    saveToolsStore(nextStore);
+    broadcastToolsUpdated(nextStore);
+    await ensureSettingsLoaded();
+    return verified;
+  });
+
+  ipcMain.handle('settings:save', async (_event, partial: Partial<AppSettings>): Promise<AppSettings> => {
+    const current = await ensureSettingsLoaded();
+    const hardware = await ensureHardwareLoaded();
+
+    const next: AppSettings = {
+      ...current,
+      ...partial,
+      cpuThreads: Math.max(1, Math.min(hardware.logicalCores, partial.cpuThreads ?? current.cpuThreads)),
+      ramLimitPercent: Math.max(20, Math.min(95, partial.ramLimitPercent ?? current.ramLimitPercent)),
+      gpuLimitPercent: Math.max(25, Math.min(100, partial.gpuLimitPercent ?? current.gpuLimitPercent)),
+      parallelJobs: Math.max(1, Math.min(16, partial.parallelJobs ?? current.parallelJobs)),
+      githubRepo:
+        typeof partial.githubRepo === 'string'
+          ? partial.githubRepo.trim()
+          : current.githubRepo,
+    };
+
+    if (typeof partial.startWithWindows === 'boolean') {
+      try {
+        app.setLoginItemSettings({
+          openAtLogin: partial.startWithWindows,
+          path: process.execPath,
+          args: partial.startWithWindows ? ['--hidden'] : [],
+        });
+      } catch {
+        // Login item registration may fail in unpackaged dev mode
+      }
+    }
+
+    saveSettings(next);
+    cachedSettings = next;
+    return next;
+  });
+
+  ipcMain.handle('tools:copy-report', async () => {
+    const hardware = await ensureHardwareLoaded();
+    const settings = await ensureSettingsLoaded();
+    const report = buildDiagnosticReport(cachedTools, hardware, settings);
+    clipboard.writeText(report);
+    return { ok: true, report };
+  });
+
+  // --- Phase A: Brains & MCP IPC Handlers ---
+
+  ipcMain.handle('brains:get-state', async () => {
+    return getBrainsSnapshot(getCurrentMcpState());
+  });
+
+  ipcMain.handle('brains:save-profile', async (_event, input: BrainProfileInput) => {
+    const snapshot = upsertBrainProfile(input, getCurrentMcpState());
+    broadcastBrainsUpdated(snapshot);
+    return snapshot;
+  });
+
+  ipcMain.handle('brains:delete-profile', async (_event, id: string) => {
+    const snapshot = removeBrainProfile(id, getCurrentMcpState());
+    broadcastBrainsUpdated(snapshot);
+    return snapshot;
+  });
+
+  ipcMain.handle('brains:test-profile', async (_event, id: string) => {
+    const res = await testBrainProfileById(id, getCurrentMcpState());
+    broadcastBrainsUpdated(res.snapshot);
+    return res;
+  });
+
+  ipcMain.handle('brains:set-roles', async (_event, roles: BrainRoleSelection) => {
+    const mcpState = getCurrentMcpState();
+    const res = assignBrainRoles(roles, mcpState, mcpState.agents);
+    if (res.ok) {
+      broadcastBrainsUpdated(res.snapshot);
+    }
+    return res;
+  });
+
+  ipcMain.handle('mcp:regenerate-token', async () => {
+    const nextToken = regenerateMcpTokenInStore();
+    if (mcpServer) {
+      mcpServer.setToken(nextToken);
+    }
+    const snapshot = getBrainsSnapshot(getCurrentMcpState());
+    broadcastBrainsUpdated(snapshot);
+    return snapshot;
+  });
+
+  ipcMain.handle('mcp:copy-agent-setup', async (_event, agentId: AgentId) => {
+    const text = buildAgentSetupText(agentId, getCurrentMcpState());
+    clipboard.writeText(text);
+    return { ok: true, text };
+  });
+
+  ipcMain.handle('mcp:copy-token', async () => {
+    clipboard.writeText(getCurrentMcpState().token);
+    return { ok: true };
+  });
+
+  // --- GitHub Updates ---
+
+  ipcMain.handle('updates:check', async (_event, githubRepo: string) => {
+    const repo = (githubRepo || '').trim();
+    const current = await ensureSettingsLoaded();
+    if (repo !== current.githubRepo) {
+      const next = { ...current, githubRepo: repo };
+      saveSettings(next);
+      cachedSettings = next;
+    }
+    return checkGitHubUpdate(repo);
+  });
+
+  ipcMain.handle(
+    'updates:download',
+    async (_event, downloadUrl: string, assetName: string) => {
+      return downloadGitHubUpdate(
+        downloadUrl,
+        assetName,
+        (progress: UpdateDownloadProgress) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('updates:download-progress', progress);
+          }
+        }
+      );
+    }
+  );
+
+  ipcMain.handle('updates:install', async (_event, filePath: string) => {
+    return launchDownloadedInstaller(filePath, () => {
+      isQuitting = true;
+      mcpServer?.stop();
+    });
+  });
+
+  ipcMain.handle('updates:open-release', async (_event, releaseUrl: string) => {
+    const ok = await openSafeReleaseUrl(releaseUrl);
+    return { ok };
+  });
+}
+
+// Single instance lock
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    mcpServer?.stop();
+  });
+
+  app.whenReady().then(async () => {
+    app.setAppUserModelId('com.videostudio.app');
+    registerIpcHandlers();
+    createTray();
+    createMainWindow();
+
+    void startMcpServer();
+    void ensureHardwareLoaded().then(() => startStartupScanIfNeeded());
+  });
+
+  app.on('window-all-closed', () => {
+    // Keep running in tray until user explicitly clicks "خروج"
+  });
+
+  app.on('activate', () => {
+    showMainWindow();
+  });
+}

@@ -1,0 +1,6 @@
+{
+  "name": "VideoStudio",
+  "description": "تطبيق سطح مكتب لنظام ويندوز لفحص أدوات إنتاج الفيديو وإعدادات الأداء والعتاد",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
