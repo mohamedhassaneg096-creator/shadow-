@@ -41,33 +41,35 @@ interface BrainsViewProps {
 
 const PROVIDER_META: Record<
   BrainProvider,
-  { label: string; defaultUrl: string; defaultModel: string; keyRequired: boolean }
+  { label: string; defaultUrl: string; keyRequired: boolean; hint: string }
 > = {
-  gemini: {
-    label: 'Gemini',
-    defaultUrl: 'https://generativelanguage.googleapis.com',
-    defaultModel: 'gemini-4-hydrogen',
-    keyRequired: true,
-  },
   openrouter: {
-    label: 'OpenRouter',
+    label: 'OpenRouter (مجاني)',
     defaultUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'google/gemini-2.5-flash',
     keyRequired: true,
+    hint: 'يكتشف تلقائياً النماذج المجانية (:free) عند الاتصال بدون الحاجة لكتابة اسم نموذج.',
   },
   freellmapi: {
-    label: 'FreeLLMAPI',
+    label: 'FreeLLMAPI (مجاني)',
     defaultUrl: 'https://api.freellmapi.com/v1',
-    defaultModel: 'gpt-4o-mini',
+    keyRequired: false,
+    hint: 'اتصال مباشر بالمجاني — انسخ المفتاح أو الرابط فقط، ويتصل تلقائياً بالنموذج المتاح.',
+  },
+  gemini: {
+    label: 'Gemini (مجاني)',
+    defaultUrl: 'https://generativelanguage.googleapis.com',
     keyRequired: true,
+    hint: 'يستخدم الطبقة المجانية تلقائياً بدون كتابة اسم نموذج.',
   },
   openai_compatible: {
-    label: 'رابط متوافق مع OpenAI',
+    label: 'رابط مجاني / محلي (OpenAI)',
     defaultUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'llama3.2-vision',
     keyRequired: false,
+    hint: 'للخوادم المحلية (Ollama / LM Studio) أو أي بوابة مجانية متوافقة مع OpenAI.',
   },
 };
+
+const PROVIDER_ORDER: BrainProvider[] = ['openrouter', 'freellmapi', 'gemini', 'openai_compatible'];
 
 export function BrainsView({
   brains,
@@ -82,9 +84,10 @@ export function BrainsView({
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [name, setName] = useState('');
-  const [provider, setProvider] = useState<BrainProvider>('gemini');
-  const [baseUrl, setBaseUrl] = useState(PROVIDER_META.gemini.defaultUrl);
-  const [model, setModel] = useState(PROVIDER_META.gemini.defaultModel);
+  const [provider, setProvider] = useState<BrainProvider>('openrouter');
+  const [baseUrl, setBaseUrl] = useState(PROVIDER_META.openrouter.defaultUrl);
+  const [model, setModel] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -96,12 +99,13 @@ export function BrainsView({
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedAgentId, setCopiedAgentId] = useState<AgentId | null>(null);
 
-  const openNewForm = (selectedProvider: BrainProvider = 'gemini') => {
+  const openNewForm = (selectedProvider: BrainProvider = 'openrouter') => {
     setEditingId(undefined);
     setProvider(selectedProvider);
     setName(PROVIDER_META[selectedProvider].label);
     setBaseUrl(PROVIDER_META[selectedProvider].defaultUrl);
-    setModel(PROVIDER_META[selectedProvider].defaultModel);
+    setModel('');
+    setShowAdvanced(false);
     setApiKey('');
     setClearKey(false);
     setFormError(null);
@@ -114,6 +118,7 @@ export function BrainsView({
     setName(profile.name);
     setBaseUrl(profile.baseUrl);
     setModel(profile.model);
+    setShowAdvanced(Boolean(profile.model.trim()));
     setApiKey('');
     setClearKey(false);
     setFormError(null);
@@ -125,7 +130,7 @@ export function BrainsView({
     setProvider(nextProvider);
     setBaseUrl(PROVIDER_META[nextProvider].defaultUrl);
     if (!editingId) {
-      setModel(PROVIDER_META[nextProvider].defaultModel);
+      setModel('');
       if (!name.trim() || name === prevDefaultName) {
         setName(PROVIDER_META[nextProvider].label);
       }
@@ -142,14 +147,14 @@ export function BrainsView({
         name,
         provider,
         baseUrl,
-        model,
+        model: model.trim(),
         apiKey: apiKey.trim() || undefined,
         clearKey,
       });
       setFormOpen(false);
       setApiKey('');
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'تعذر حفظ بيانات النموذج');
+      setFormError(err instanceof Error ? err.message : 'تعذر حفظ بيانات الاتصال');
     } finally {
       setSavingForm(false);
     }
@@ -192,6 +197,14 @@ export function BrainsView({
     ? brains.profiles.find((p) => p.id === editingId)
     : undefined;
 
+  const modelDisplayLabel = (p: BrainProfilePublic) => {
+    if (p.model.trim()) return p.model;
+    if (p.testResult?.ok && p.testResult.testedModel) {
+      return `تلقائي مجاني (${p.testResult.testedModel})`;
+    }
+    return 'تلقائي (مجاني)';
+  };
+
   return (
     <div className="space-y-8">
       {/* Header */}
@@ -199,17 +212,17 @@ export function BrainsView({
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold text-slate-100">العقول والربط (MCP)</h1>
           <p className="text-sm text-slate-400">
-            إدارة نماذج التخطيط والمراجعة، تشفير مفاتيح API محلياً، وربط وكلاء الجهاز عبر MCP
+            ربط مجاني مباشر بالمفتاح أو الرابط فقط (بدون تعقيد كتابة أسماء النماذج)، أو توصيل وكلاء الجهاز عبر MCP
           </p>
         </div>
 
         <button
           type="button"
-          onClick={() => openNewForm('gemini')}
+          onClick={() => openNewForm('openrouter')}
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4 shrink-0" />
-          <span>إضافة نموذج API</span>
+          <span>ربط API مجاني</span>
         </button>
       </div>
 
@@ -249,10 +262,10 @@ export function BrainsView({
             >
               <option value="">غير محدد</option>
               {brains.profiles.length > 0 && (
-                <optgroup label="نماذج API المحفوظة">
+                <optgroup label="اتصالات API المجانية المحفوظة">
                   {brains.profiles.map((p) => (
                     <option key={p.id} value={`api:${p.id}`}>
-                      {p.name} ({p.model})
+                      {p.name} ({modelDisplayLabel(p)})
                     </option>
                   ))}
                 </optgroup>
@@ -266,14 +279,14 @@ export function BrainsView({
               </optgroup>
             </select>
             <p className="text-xs text-slate-500">
-              يتولى إعداد الفكرة والسيناريو وخطة المشاهد في المراحل القادمة.
+              يتولى إعداد الفكرة والسيناريو وخطة المشاهد في تبويب «إنتاج الفيديوهات».
             </p>
           </div>
 
           {/* Reviewer Selector */}
           <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-2.5">
             <label htmlFor="reviewer-select" className="block text-sm font-medium text-slate-200">
-              عقل المراجعة البصرية (Reviewer)
+              عقل المراجعة البصرية وتحليل الفيديو (Reviewer)
             </label>
             <select
               id="reviewer-select"
@@ -288,7 +301,7 @@ export function BrainsView({
             >
               <option value="">غير محدد</option>
               {brains.profiles.length > 0 && (
-                <optgroup label="نماذج API (متاح فقط لمن يرى الصور)">
+                <optgroup label="اتصالات API (متاح فقط لمن يرى الصور)">
                   {brains.profiles.map((p) => {
                     const visionOk = Boolean(p.testResult?.ok && p.testResult?.canSeeImages);
                     return (
@@ -297,7 +310,7 @@ export function BrainsView({
                         value={`api:${p.id}`}
                         disabled={!visionOk}
                       >
-                        {p.name} ({p.model}){' '}
+                        {p.name} ({modelDisplayLabel(p)}){' '}
                         {!p.testResult
                           ? '— يتطلب اختباراً فعلياً'
                           : !p.testResult.ok
@@ -329,13 +342,13 @@ export function BrainsView({
               </optgroup>
             </select>
             <p className="text-xs text-slate-500">
-              يفحص اللقطات والأصول بصرياً؛ النماذج النصية فقط محجوبة تلقائياً من هذا الدور.
+              يفحص اللقطات ويستخرج الأسلوب من الفيديوهات المرجعية؛ النماذج النصية فقط محجوبة تلقائياً.
             </p>
           </div>
         </div>
       </section>
 
-      {/* Add / Edit API Brain Form */}
+      {/* Add / Edit Free API Brain Form */}
       {formOpen && (
         <form
           onSubmit={(e) => void handleSubmitProfile(e)}
@@ -343,7 +356,7 @@ export function BrainsView({
         >
           <div className="flex items-center justify-between gap-4">
             <h2 className="text-base font-semibold text-slate-100">
-              {editingId ? 'تعديل بيانات النموذج' : 'إضافة نموذج API جديد'}
+              {editingId ? 'تعديل اتصال API' : 'ربط اتصال API مجاني'}
             </h2>
             <button
               type="button"
@@ -356,7 +369,7 @@ export function BrainsView({
 
           {/* Provider Selector */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-            {(Object.keys(PROVIDER_META) as BrainProvider[]).map((prov) => (
+            {PROVIDER_ORDER.map((prov) => (
               <button
                 key={prov}
                 type="button"
@@ -372,6 +385,10 @@ export function BrainsView({
             ))}
           </div>
 
+          <p className="text-xs text-slate-400 bg-[#0B0F17] border border-slate-800 rounded-lg px-3.5 py-2.5">
+            {PROVIDER_META[provider].hint}
+          </p>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="brain-name" className="block text-xs font-medium text-slate-300">
@@ -380,55 +397,21 @@ export function BrainsView({
               <input
                 id="brain-name"
                 type="text"
-                required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="مثال: Gemini الرئيسي"
+                placeholder={PROVIDER_META[provider].label}
                 className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-blue-500"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="brain-model" className="block text-xs font-medium text-slate-300">
-                معرف النموذج (Model ID)
-              </label>
-              <input
-                id="brain-model"
-                type="text"
-                dir="ltr"
-                required
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder={PROVIDER_META[provider].defaultModel}
-                className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="brain-url" className="block text-xs font-medium text-slate-300">
-                رابط الواجهة (Base URL)
-              </label>
-              <input
-                id="brain-url"
-                type="url"
-                dir="ltr"
-                required
-                disabled={provider === 'gemini'}
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder={PROVIDER_META[provider].defaultUrl}
-                className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 disabled:opacity-60 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-
-            <div className="space-y-1.5">
               <label htmlFor="brain-key" className="block text-xs font-medium text-slate-300">
-                مفتاح API{' '}
+                مفتاح الاتصال (API Key){' '}
                 {editingProfile?.hasKey && !clearKey
                   ? `(محفوظ مشفراً: ${editingProfile.maskedKey})`
                   : PROVIDER_META[provider].keyRequired
-                    ? '(مطلوب)'
-                    : '(اختياري للخوادم المحلية)'}
+                    ? '(انسخ المفتاح هنا)'
+                    : '(اختياري — اتركه فارغاً إن لم يطلبه الرابط)'}
               </label>
               <input
                 id="brain-key"
@@ -442,7 +425,7 @@ export function BrainsView({
                 placeholder={
                   editingProfile?.hasKey
                     ? 'اتركه فارغاً للإبقاء على المفتاح الحالي'
-                    : 'أدخل مفتاح API...'
+                    : 'الصق المفتاح هنا...'
                 }
                 className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
               />
@@ -457,6 +440,54 @@ export function BrainsView({
                 </label>
               )}
             </div>
+
+            {(provider === 'openai_compatible' || provider === 'freellmapi' || showAdvanced) && (
+              <div className="space-y-1.5 md:col-span-2">
+                <label htmlFor="brain-url" className="block text-xs font-medium text-slate-300">
+                  رابط الواجهة (Base URL)
+                </label>
+                <input
+                  id="brain-url"
+                  type="url"
+                  dir="ltr"
+                  disabled={provider === 'gemini'}
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder={PROVIDER_META[provider].defaultUrl}
+                  className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 disabled:opacity-60 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Optional Advanced Override (Never Required) */}
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="text-xs text-slate-400 hover:text-slate-200 underline underline-offset-4 cursor-pointer"
+            >
+              {showAdvanced
+                ? 'إخفاء الخيار المتقدم (اختيار النموذج تلقائياً)'
+                : 'خيار متقدم (اختياري): تحديد اسم نموذج مخصص بدلاً من التلقائي المجاني'}
+            </button>
+
+            {showAdvanced && (
+              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0B0F17] p-4">
+                <label htmlFor="brain-model" className="block text-xs font-medium text-slate-300">
+                  معرف النموذج المخصص (اتركه فارغاً للتشغيل المجاني التلقائي)
+                </label>
+                <input
+                  id="brain-model"
+                  type="text"
+                  dir="ltr"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="اتركه فارغاً لاختيار نموذج مجاني تلقائياً"
+                  className="w-full rounded-lg border border-slate-700/80 bg-[#111827] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            )}
           </div>
 
           {formError && (
@@ -477,7 +508,7 @@ export function BrainsView({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
             >
               {savingForm && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>{editingId ? 'حفظ التعديلات' : 'حفظ النموذج'}</span>
+              <span>{editingId ? 'حفظ التعديلات' : 'حفظ والربط'}</span>
             </button>
           </div>
         </form>
@@ -487,18 +518,18 @@ export function BrainsView({
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-200">
-            نماذج الـ API ({brains.profiles.length})
+            اتصالات الـ API المحفوظة ({brains.profiles.length})
           </h2>
         </div>
 
         {brains.profiles.length === 0 ? (
           <div className="rounded-xl border border-slate-800/90 bg-[#111827] p-8 text-center space-y-3">
             <p className="text-sm text-slate-300">
-              لم تضف أي نموذج API بعد. أضف Gemini أو OpenRouter أو FreeLLMAPI أو أي رابط
-              متوافق مع OpenAI، ثم اضغط "اختبار فعلي" للتحقق من الاتصال ودعم الصور والفيديو.
+              لم تربط أي API بعد. اختر أحد المزوّدين المجانيين بالأسفل، الصق المفتاح أو الرابط فقط
+              بدون الحاجة لكتابة اسم نموذج، ثم اضغط «اختبار فعلي» للتأكد من الاتصال.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {(Object.keys(PROVIDER_META) as BrainProvider[]).map((prov) => (
+              {PROVIDER_ORDER.map((prov) => (
                 <button
                   key={prov}
                   type="button"
@@ -530,9 +561,9 @@ export function BrainsView({
                         <span className="text-slate-600" aria-hidden="true">
                           ·
                         </span>
-                        <code dir="ltr" className="text-xs font-mono text-slate-300">
-                          {profile.model}
-                        </code>
+                        <span dir="ltr" className="text-xs font-mono text-slate-300">
+                          {modelDisplayLabel(profile)}
+                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
@@ -600,6 +631,17 @@ export function BrainsView({
                             <XCircle className="w-4 h-4 shrink-0" />
                             <span>فشل الاتصال</span>
                           </span>
+                        )}
+
+                        {tr.testedModel && (
+                          <>
+                            <span className="text-slate-700" aria-hidden="true">
+                              |
+                            </span>
+                            <span dir="ltr" className="font-mono text-slate-300">
+                              {tr.testedModel}
+                            </span>
+                          </>
                         )}
 
                         {tr.ok && (

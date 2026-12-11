@@ -221,6 +221,7 @@ export interface BrainTestResult {
   testedAt: string;
   ok: boolean;
   error: string | null;
+  testedModel?: string | null;
   canSeeImages: boolean;
   imageNote: string | null;
   canSeeVideo: boolean;
@@ -241,10 +242,10 @@ export interface BrainProfilePublic {
 
 export interface BrainProfileInput {
   id?: string;
-  name: string;
+  name?: string;
   provider: BrainProvider;
-  baseUrl: string;
-  model: string;
+  baseUrl?: string;
+  model?: string;
   apiKey?: string;
   clearKey?: boolean;
 }
@@ -282,6 +283,174 @@ export interface BrainsSnapshot {
   mcp: McpServerState;
 }
 
+// --- Studio: Reference Style Tracks & Video Production Pipeline ---
+
+export interface StylePaletteColor {
+  hex: string;
+  usage: string;
+}
+
+export interface StyleCharacterRef {
+  name: string;
+  role: string;
+  appearance: string;
+  expressions: string;
+  appearsIn: string;
+}
+
+export interface StyleBackgroundRef {
+  id: string;
+  title: string;
+  description: string;
+  elements: string;
+}
+
+export interface StyleMotionExample {
+  sceneNumber: number;
+  timeRange: string;
+  description: string;
+}
+
+export interface ReferenceStyleSpec {
+  videoSpecs: {
+    aspectRatio: '16:9' | '9:16';
+    resolution: string;
+    fps: number;
+    sampleDurationSec: number;
+  };
+  generalConcept: string;
+  visualLook: {
+    drawingStyle: string;
+    lightingAndColors: string;
+    depthLayers: string;
+    composition: string;
+  };
+  characters: {
+    designRules: string;
+    consistencyRule: string;
+    examples: StyleCharacterRef[];
+  };
+  backgrounds: StyleBackgroundRef[];
+  motionAndEditing: {
+    movementType: string;
+    speedAndPacing: string;
+    transitions: string;
+    sceneExamples: StyleMotionExample[];
+  };
+  hudOverlay: {
+    liveBadge: string;
+    narratorWindow: string;
+    narratorSmallBadge: string;
+    watermark: string;
+    captionBar: string;
+    nameAndBioCards: string;
+    scenePopups: string;
+  };
+  typography: {
+    fontEstimate: string;
+    direction: string;
+    diacritics: string;
+    maxCaptionLines: number;
+    readabilityNotes: string;
+  };
+  palette: StylePaletteColor[];
+  forbidden: string[];
+  pendingAndEstimates: string[];
+}
+
+export interface ExtractedVideoFrame {
+  index: number;
+  timestampSec: number;
+  filePath: string;
+  dataUrl: string;
+}
+
+export interface ReferenceVideoAnalysis {
+  analyzedAt: string;
+  videoPath: string;
+  fileName: string;
+  width: number | null;
+  height: number | null;
+  aspectRatio: '16:9' | '9:16' | null;
+  fps: number | null;
+  durationSec: number | null;
+  hasAudio: boolean;
+  ffprobeError: string | null;
+  frames: ExtractedVideoFrame[];
+  visionBrainUsed: string | null;
+  visionStatus: 'completed' | 'skipped_no_vision_brain' | 'error';
+  visionError: string | null;
+  rawVisionNotes: string | null;
+}
+
+export interface StyleTrack {
+  id: string;
+  name: string;
+  description: string;
+  sourceType: 'builtin' | 'analyzed_video' | 'manual';
+  createdAt: string;
+  updatedAt: string;
+  referenceVideo?: ReferenceVideoAnalysis | null;
+  style: ReferenceStyleSpec;
+}
+
+export type VideoStageId = 'brief' | 'script' | 'voice' | 'words' | 'plan';
+
+export interface VideoBriefData {
+  topic: string;
+  aspectRatio: '16:9' | '9:16';
+  durationSec: number;
+  styleNotes: string;
+}
+
+export interface VideoWordItem {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface VideoScenePlanItem {
+  sceneNumber: number;
+  startSec: number;
+  endSec: number;
+  backgroundId: string;
+  backgroundTitle: string;
+  characters: string[];
+  props: string;
+  spokenText: string;
+  captionText: string;
+  motionAndTransition: string;
+  sfx: string;
+}
+
+export interface VideoProductionProject {
+  id: string;
+  trackId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  currentStage: VideoStageId;
+  brief: VideoBriefData;
+  scriptText: string;
+  titleSuggestions: string[];
+  selectedTitle: string;
+  scriptApproved: boolean;
+  voicePath: string | null;
+  voiceMode: 'external_export' | 'local_file' | 'unset';
+  words: VideoWordItem[];
+  scenes: VideoScenePlanItem[];
+  planApproved: boolean;
+  lastBrainOutputNote: string | null;
+}
+
+export interface StudioStoreSnapshot {
+  tracks: StyleTrack[];
+  projects: VideoProductionProject[];
+  activeTrackId: string;
+  activeProjectId: string | null;
+  studioFolderPath: string;
+}
+
 export interface AppStateSnapshot {
   toolsData: ToolsStoreData;
   hardware: HardwareInfo;
@@ -315,6 +484,50 @@ export interface ElectronAPI {
   copyMcpToken: () => Promise<{ ok: boolean }>;
   onBrainsUpdated: (callback: (snapshot: BrainsSnapshot) => void) => () => void;
   onMcpUpdated: (callback: (mcp: McpServerState) => void) => () => void;
+
+  // Studio: Reference Style Tracks & Video Production
+  getStudioState: () => Promise<StudioStoreSnapshot>;
+  setStudioSelection: (selection: {
+    activeTrackId?: string;
+    activeProjectId?: string | null;
+  }) => Promise<StudioStoreSnapshot>;
+  saveStyleTrack: (track: {
+    id?: string;
+    name: string;
+    description: string;
+    sourceType?: StyleTrack['sourceType'];
+    referenceVideo?: ReferenceVideoAnalysis | null;
+    style: ReferenceStyleSpec;
+  }) => Promise<StudioStoreSnapshot>;
+  deleteStyleTrack: (trackId: string) => Promise<StudioStoreSnapshot>;
+  copyStylePrompt: (trackId: string) => Promise<{ ok: boolean; text: string }>;
+  pickAndAnalyzeReferenceVideo: (trackName?: string) => Promise<{
+    canceled?: boolean;
+    ok: boolean;
+    analysis?: ReferenceVideoAnalysis;
+    suggestedTrack?: StyleTrack;
+    snapshot?: StudioStoreSnapshot;
+    error?: string;
+  }>;
+  createVideoProject: (input: {
+    trackId: string;
+    title: string;
+    topic: string;
+    durationSec?: number;
+    aspectRatio?: '16:9' | '9:16';
+  }) => Promise<StudioStoreSnapshot>;
+  updateVideoProject: (
+    projectId: string,
+    patch: Partial<VideoProductionProject>
+  ) => Promise<StudioStoreSnapshot>;
+  deleteVideoProject: (projectId: string) => Promise<StudioStoreSnapshot>;
+  pickProjectVoiceFile: (projectId: string) => Promise<StudioStoreSnapshot | null>;
+  exportProjectScriptText: (projectId: string) => Promise<{ ok: boolean; filePath?: string }>;
+  generateProjectStageWithBrain: (
+    projectId: string,
+    stage: 'script' | 'plan'
+  ) => Promise<{ ok: boolean; error?: string; snapshot: StudioStoreSnapshot }>;
+  onStudioUpdated: (callback: (snapshot: StudioStoreSnapshot) => void) => () => void;
 
   // GitHub Release Updates (Full .exe Fallback)
   checkForUpdates: (githubRepo: string) => Promise<UpdateCheckResult>;

@@ -35,11 +35,20 @@ interface BrainsStoreFile {
 }
 
 const DEFAULT_BASE_URLS: Record<BrainProvider, string> = {
-  gemini: 'https://generativelanguage.googleapis.com',
   openrouter: 'https://openrouter.ai/api/v1',
   freellmapi: 'https://api.freellmapi.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com',
   openai_compatible: 'http://127.0.0.1:11434/v1',
 };
+
+const PROVIDER_DEFAULT_NAMES: Record<BrainProvider, string> = {
+  openrouter: 'OpenRouter (مجاني)',
+  freellmapi: 'FreeLLMAPI (مجاني)',
+  gemini: 'Gemini (مجاني)',
+  openai_compatible: 'رابط مجاني / محلي',
+};
+
+const FREE_GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash';
 
 function getBrainsFilePath(): string {
   return path.join(app.getPath('userData'), 'brains.json');
@@ -147,17 +156,11 @@ export function upsertBrainProfile(
 ): BrainsSnapshot {
   const store = loadStore();
   const provider = input.provider;
-  const rawBaseUrl = input.baseUrl.trim() || DEFAULT_BASE_URLS[provider];
+  const rawBaseUrl = (input.baseUrl ?? '').trim() || DEFAULT_BASE_URLS[provider];
   const baseUrl = validateHttpUrl(rawBaseUrl);
-  const name = input.name.trim();
-  const model = input.model.trim();
-
-  if (!name) {
-    throw new Error('يرجى إدخال اسم واضح للعقل');
-  }
-  if (!model) {
-    throw new Error('يرجى إدخال اسم النموذج (Model ID)');
-  }
+  const name = (input.name ?? '').trim() || PROVIDER_DEFAULT_NAMES[provider];
+  // Model ID is optional — when blank, VideoStudio automatically selects/discovers a free model
+  const model = (input.model ?? '').trim();
 
   const existingIdx = input.id
     ? store.profiles.findIndex((p) => p.id === input.id)
@@ -185,7 +188,6 @@ export function upsertBrainProfile(
       baseUrl,
       model,
       encryptedKey,
-      // Reset cached capability check if endpoint/model/key changed
       testResult: configChanged ? null : prev.testResult,
     };
 
@@ -235,7 +237,6 @@ export function assignBrainRoles(
 ): { ok: boolean; error?: string; snapshot: BrainsSnapshot } {
   const store = loadStore();
 
-  // Validate Planner target exists if set
   if (roles.planner) {
     if (roles.planner.startsWith('api:')) {
       const id = roles.planner.slice(4);
@@ -258,7 +259,6 @@ export function assignBrainRoles(
     }
   }
 
-  // Enforce strict rule: A model that cannot see images must NOT review
   if (roles.reviewer) {
     if (roles.reviewer.startsWith('api:')) {
       const id = roles.reviewer.slice(4);
@@ -338,13 +338,115 @@ function looksLikeVideoRefusal(text: string): boolean {
   );
 }
 
+interface DiscoveredModel {
+  id: string;
+  supportsVisionHint: boolean;
+}
+
+async function fetchEndpointModels(
+  baseUrl: string,
+  apiKey: string | null,
+  provider: BrainProvider
+): Promise<DiscoveredModel[]> {
+  const endpoint = `${baseUrl.replace(/\/+$/, '')}/models`;
+  const headers: Record<string, string> = {};
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  if (provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://videostudio.local';
+    headers['X-Title'] = 'VideoStudio';
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(endpoint, { method: 'GET', headers, signal: controller.signal });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      data?: Array<{
+        id?: unknown;
+        architecture?: { input_modalities?: unknown[]; modality?: string };
+        pricing?: { prompt?: string; completion?: string };
+      }>;
+    };
+    if (!Array.isArray(data?.data)) return [];
+    return data.data
+      .filter((m) => typeof m?.id === 'string' && m.id.trim().length > 0)
+      .map((m) => {
+        const id = String(m.id).trim();
+        const modalities = Array.isArray(m.architecture?.input_modalities)
+          ? m.architecture!.input_modalities.map((x) => String(x).toLowerCase())
+          : [];
+        const modalityStr = String(m.architecture?.modality || '').toLowerCase();
+        const idLower = id.toLowerCase();
+        const supportsVisionHint =
+          modalities.includes('image') ||
+          modalityStr.includes('image') ||
+          idLower.includes('vision') ||
+          idLower.includes('-vl') ||
+          idLower.includes('gemini') ||
+          idLower.includes('pixtral');
+        return { id, supportsVisionHint };
+      });
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveFreeModelCandidates(
+  profile: BrainProfileStored,
+  apiKey: string | null,
+  preferVision = false
+): Promise<string[]> {
+  if (profile.model.trim()) {
+    return [profile.model.trim()];
+  }
+
+  if (profile.provider === 'gemini') {
+    return [FREE_GEMINI_DEFAULT_MODEL];
+  }
+
+  const listed = await fetchEndpointModels(profile.baseUrl, apiKey, profile.provider);
+
+  if (profile.provider === 'openrouter') {
+    const freeOnly = listed.filter((m) => m.id.endsWith(':free'));
+    const visionFree = freeOnly.filter((m) => m.supportsVisionHint).map((m) => m.id);
+    const otherFree = freeOnly.filter((m) => !m.supportsVisionHint).map((m) => m.id);
+    const ordered = preferVision ? [...visionFree, ...otherFree] : [...visionFree, ...otherFree];
+    const unique = Array.from(new Set(['openrouter/free', ...ordered]));
+    return unique.slice(0, 4);
+  }
+
+  if (listed.length > 0) {
+    const freeTagged = listed.filter(
+      (m) => m.id.toLowerCase().includes('free') || m.id.endsWith(':free')
+    );
+    const pool = freeTagged.length > 0 ? freeTagged : listed;
+    const visionFirst = preferVision
+      ? [...pool.filter((m) => m.supportsVisionHint), ...pool.filter((m) => !m.supportsVisionHint)]
+      : pool;
+    return Array.from(new Set(visionFirst.map((m) => m.id))).slice(0, 4);
+  }
+
+  if (profile.provider === 'freellmapi') {
+    return ['free', 'gpt-4o-mini', 'llama-3.3-70b-instruct'];
+  }
+
+  return [];
+}
+
 async function callOpenAiCompatible(
   baseUrl: string,
   apiKey: string | null,
   model: string,
   messages: unknown[],
-  provider: BrainProvider
-): Promise<{ ok: boolean; text: string; error: string | null }> {
+  provider: BrainProvider,
+  maxTokens = 40,
+  timeoutMs = 20_000
+): Promise<{ ok: boolean; text: string; error: string | null; usedModel?: string }> {
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -358,22 +460,27 @@ async function callOpenAiCompatible(
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const bodyObj: Record<string, unknown> = {
+      messages,
+      max_tokens: maxTokens,
+    };
+    if (model) {
+      bodyObj.model = model;
+    }
+
     const res = await fetch(endpoint, {
       method: 'POST',
       headers,
       signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        messages,
-        max_tokens: 40,
-      }),
+      body: JSON.stringify(bodyObj),
     });
 
     const rawText = await res.text();
     let parsed: {
+      model?: string;
       choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
       error?: { message?: string } | string;
     } | null = null;
@@ -410,12 +517,12 @@ async function callOpenAiCompatible(
       };
     }
 
-    return { ok: true, text, error: null };
+    return { ok: true, text, error: null, usedModel: parsed?.model || model };
   } catch (err) {
     const msg =
       err instanceof Error
         ? err.name === 'AbortError'
-          ? 'انتهت مهلة الاتصال بالخادم (20 ثانية)'
+          ? `انتهت مهلة الاتصال بالخادم (${Math.round(timeoutMs / 1000)} ثانية)`
           : err.message
         : 'فشل الاتصال بالخادم';
     return { ok: false, text: '', error: msg };
@@ -429,12 +536,13 @@ async function runGeminiProbe(
   model: string
 ): Promise<BrainTestResult> {
   const started = Date.now();
+  const effectiveModel = model.trim() || FREE_GEMINI_DEFAULT_MODEL;
   const ai = new GoogleGenAI({ apiKey });
 
   // 1. Text probe
   try {
     const textResp = await ai.models.generateContent({
-      model,
+      model: effectiveModel,
       contents: 'Reply with only the word OK.',
     });
     const out = (textResp.text ?? '').trim();
@@ -443,6 +551,7 @@ async function runGeminiProbe(
         testedAt: new Date().toISOString(),
         ok: false,
         error: 'استجاب نموذج Gemini لكن بدون نص',
+        testedModel: effectiveModel,
         canSeeImages: false,
         imageNote: null,
         canSeeVideo: false,
@@ -455,6 +564,7 @@ async function runGeminiProbe(
       testedAt: new Date().toISOString(),
       ok: false,
       error: err instanceof Error ? err.message : 'فشل الاتصال بـ Gemini',
+      testedModel: effectiveModel,
       canSeeImages: false,
       imageNote: null,
       canSeeVideo: false,
@@ -468,7 +578,7 @@ async function runGeminiProbe(
   let imageNote: string | null = null;
   try {
     const imgResp = await ai.models.generateContent({
-      model,
+      model: effectiveModel,
       contents: {
         parts: [
           {
@@ -497,7 +607,7 @@ async function runGeminiProbe(
   let videoNote: string | null = null;
   try {
     const vidResp = await ai.models.generateContent({
-      model,
+      model: effectiveModel,
       contents: {
         parts: [
           {
@@ -525,6 +635,7 @@ async function runGeminiProbe(
     testedAt: new Date().toISOString(),
     ok: true,
     error: null,
+    testedModel: effectiveModel,
     canSeeImages,
     imageNote,
     canSeeVideo,
@@ -534,27 +645,52 @@ async function runGeminiProbe(
 }
 
 async function runOpenAiStyleProbe(
-  provider: BrainProvider,
-  baseUrl: string,
-  apiKey: string | null,
-  model: string
+  profile: BrainProfileStored,
+  apiKey: string | null
 ): Promise<BrainTestResult> {
   const started = Date.now();
+  const candidates = await resolveFreeModelCandidates(profile, apiKey, true);
 
-  // 1. Text probe
-  const textRes = await callOpenAiCompatible(
-    baseUrl,
-    apiKey,
-    model,
-    [{ role: 'user', content: 'Reply with only the word OK.' }],
-    provider
-  );
-
-  if (!textRes.ok) {
+  if (candidates.length === 0) {
     return {
       testedAt: new Date().toISOString(),
       ok: false,
-      error: textRes.error || 'فشل الاتصال بالنموذج',
+      error: 'لم يَعُد الخادم بقائمة نماذج من /models — يرجى التأكد من تشغيل الخادم أو الرابط.',
+      testedModel: null,
+      canSeeImages: false,
+      imageNote: null,
+      canSeeVideo: false,
+      videoNote: null,
+      latencyMs: Date.now() - started,
+    };
+  }
+
+  let selectedModel = candidates[0];
+  let lastError = 'فشل الاتصال بالنموذج';
+  let textPassed = false;
+
+  for (const candidate of candidates) {
+    const textRes = await callOpenAiCompatible(
+      profile.baseUrl,
+      apiKey,
+      candidate,
+      [{ role: 'user', content: 'Reply with only the word OK.' }],
+      profile.provider
+    );
+    if (textRes.ok) {
+      selectedModel = textRes.usedModel || candidate;
+      textPassed = true;
+      break;
+    }
+    lastError = textRes.error || lastError;
+  }
+
+  if (!textPassed) {
+    return {
+      testedAt: new Date().toISOString(),
+      ok: false,
+      error: lastError,
+      testedModel: selectedModel,
       canSeeImages: false,
       imageNote: null,
       canSeeVideo: false,
@@ -567,9 +703,9 @@ async function runOpenAiStyleProbe(
   let canSeeImages = false;
   let imageNote: string | null = null;
   const imgRes = await callOpenAiCompatible(
-    baseUrl,
+    profile.baseUrl,
     apiKey,
-    model,
+    selectedModel,
     [
       {
         role: 'user',
@@ -584,7 +720,7 @@ async function runOpenAiStyleProbe(
         ],
       },
     ],
-    provider
+    profile.provider
   );
 
   if (imgRes.ok && !looksLikeVisionRefusal(imgRes.text)) {
@@ -598,9 +734,9 @@ async function runOpenAiStyleProbe(
   let canSeeVideo = false;
   let videoNote: string | null = null;
   const vidRes = await callOpenAiCompatible(
-    baseUrl,
+    profile.baseUrl,
     apiKey,
-    model,
+    selectedModel,
     [
       {
         role: 'user',
@@ -615,7 +751,7 @@ async function runOpenAiStyleProbe(
         ],
       },
     ],
-    provider
+    profile.provider
   );
 
   if (vidRes.ok && !looksLikeVideoRefusal(vidRes.text)) {
@@ -629,6 +765,7 @@ async function runOpenAiStyleProbe(
     testedAt: new Date().toISOString(),
     ok: true,
     error: null,
+    testedModel: selectedModel,
     canSeeImages,
     imageNote,
     canSeeVideo,
@@ -657,6 +794,7 @@ export async function testBrainProfileById(
         testedAt: new Date().toISOString(),
         ok: false,
         error: 'مفتاح API مطلوب للاتصال بـ Gemini',
+        testedModel: profile.model.trim() || FREE_GEMINI_DEFAULT_MODEL,
         canSeeImages: false,
         imageNote: null,
         canSeeVideo: false,
@@ -666,29 +804,20 @@ export async function testBrainProfileById(
     } else {
       result = await runGeminiProbe(apiKey, profile.model);
     }
+  } else if (profile.provider === 'openrouter' && !apiKey) {
+    result = {
+      testedAt: new Date().toISOString(),
+      ok: false,
+      error: 'مفتاح OpenRouter المجاني مطلوب للاتصال بالواجهة',
+      testedModel: null,
+      canSeeImages: false,
+      imageNote: null,
+      canSeeVideo: false,
+      videoNote: null,
+      latencyMs: 0,
+    };
   } else {
-    if (
-      (profile.provider === 'openrouter' || profile.provider === 'freellmapi') &&
-      !apiKey
-    ) {
-      result = {
-        testedAt: new Date().toISOString(),
-        ok: false,
-        error: 'مفتاح API مطلوب لهذا المزوّد',
-        canSeeImages: false,
-        imageNote: null,
-        canSeeVideo: false,
-        videoNote: null,
-        latencyMs: 0,
-      };
-    } else {
-      result = await runOpenAiStyleProbe(
-        profile.provider,
-        profile.baseUrl,
-        apiKey,
-        profile.model
-      );
-    }
+    result = await runOpenAiStyleProbe(profile, apiKey);
   }
 
   store.profiles[idx] = {
@@ -696,7 +825,6 @@ export async function testBrainProfileById(
     testResult: result,
   };
 
-  // Enforce: if this profile was selected as reviewer and can no longer see images, clear reviewer
   if (
     store.roles.reviewer === `api:${profile.id}` &&
     (!result.ok || !result.canSeeImages)
@@ -713,5 +841,111 @@ export async function testBrainProfileById(
       roles: store.roles,
       mcp: mcpState,
     },
+  };
+}
+
+export async function invokeBrainPrompt(options: {
+  role: 'planner' | 'reviewer';
+  prompt: string;
+  imageBase64List?: string[];
+  maxTokens?: number;
+}): Promise<{ ok: boolean; text?: string; modelUsed?: string; brainName?: string; error?: string }> {
+  const store = loadStore();
+  const assigned = options.role === 'planner' ? store.roles.planner : store.roles.reviewer;
+  const wantVision = Boolean(options.imageBase64List && options.imageBase64List.length > 0);
+
+  let profile: BrainProfileStored | undefined;
+  if (assigned?.startsWith('api:')) {
+    profile = store.profiles.find((p) => p.id === assigned.slice(4));
+  } else if (wantVision) {
+    profile = store.profiles.find((p) => p.testResult?.ok && p.testResult.canSeeImages);
+  } else {
+    profile = store.profiles.find((p) => p.testResult?.ok) || store.profiles[0];
+  }
+
+  if (!profile) {
+    if (assigned?.startsWith('agent:')) {
+      return {
+        ok: false,
+        error: `الدور مسند لوكيل جهاز عبر MCP (${assigned.slice(6)}). وجّه الوكيل لقراءة المشروع والعمل عبر أدوات MCP.`,
+      };
+    }
+    return {
+      ok: false,
+      error: wantVision
+        ? 'لا يوجد نموذج API داعم للصور مختبَر حالياً. أضف عقلاً واختبره ثم عيّنه كمراجع.'
+        : 'لا يوجد عقل API محفوظ ومختبَر للتخطيط بعد. أضف نموذجاً من تبويب «العقول والربط (MCP)».',
+    };
+  }
+
+  const apiKey = decryptSecret(profile.encryptedKey);
+  const maxTokens = options.maxTokens ?? 1800;
+
+  if (profile.provider === 'gemini') {
+    if (!apiKey) {
+      return { ok: false, error: `المفتاح مفقود للعقل «${profile.name}»` };
+    }
+    const model =
+      profile.model.trim() ||
+      profile.testResult?.testedModel ||
+      FREE_GEMINI_DEFAULT_MODEL;
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+      for (const b64 of options.imageBase64List || []) {
+        parts.push({ inlineData: { mimeType: 'image/png', data: b64 } });
+      }
+      parts.push({ text: options.prompt });
+      const resp = await ai.models.generateContent({
+        model,
+        contents: { parts },
+      });
+      const text = (resp.text ?? '').trim();
+      if (!text) {
+        return { ok: false, error: 'استجاب النموذج برد فارغ' };
+      }
+      return { ok: true, text, modelUsed: model, brainName: profile.name };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'فشل الاتصال بـ Gemini',
+      };
+    }
+  }
+
+  const candidates =
+    profile.testResult?.ok && profile.testResult.testedModel
+      ? [profile.testResult.testedModel]
+      : await resolveFreeModelCandidates(profile, apiKey, wantVision);
+  const modelToUse = profile.model.trim() || candidates[0] || '';
+
+  const userContent: unknown = wantVision
+    ? [
+        { type: 'text', text: options.prompt },
+        ...(options.imageBase64List || []).map((b64) => ({
+          type: 'image_url',
+          image_url: { url: `data:image/png;base64,${b64}` },
+        })),
+      ]
+    : options.prompt;
+
+  const res = await callOpenAiCompatible(
+    profile.baseUrl,
+    apiKey,
+    modelToUse,
+    [{ role: 'user', content: userContent }],
+    profile.provider,
+    maxTokens,
+    45_000
+  );
+
+  if (!res.ok) {
+    return { ok: false, error: res.error || 'فشل تنفيذ الطلب على النموذج' };
+  }
+  return {
+    ok: true,
+    text: res.text,
+    modelUsed: res.usedModel || modelToUse,
+    brainName: profile.name,
   };
 }

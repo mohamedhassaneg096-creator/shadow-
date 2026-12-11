@@ -14,13 +14,18 @@ import type {
   InstallProgressEvent,
   McpServerState,
   OfflineUpdateInspectResult,
+  ReferenceStyleSpec,
+  ReferenceVideoAnalysis,
   ScanProgressEvent,
   StartupVersionNotice,
+  StudioStoreSnapshot,
+  StyleTrack,
   ToolId,
   ToolRecord,
   ToolsStoreData,
   UpdateCheckResult,
   UpdateDownloadProgress,
+  VideoProductionProject,
 } from './types';
 
 const electronAPI: ElectronAPI = {
@@ -107,6 +112,65 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.on('mcp:updated', listener);
     return () => {
       ipcRenderer.removeListener('mcp:updated', listener);
+    };
+  },
+
+  // Studio: Reference Style Tracks & Video Production
+  getStudioState: () => ipcRenderer.invoke('studio:get-state') as Promise<StudioStoreSnapshot>,
+  setStudioSelection: (selection: { activeTrackId?: string; activeProjectId?: string | null }) =>
+    ipcRenderer.invoke('studio:set-selection', selection) as Promise<StudioStoreSnapshot>,
+  saveStyleTrack: (track: {
+    id?: string;
+    name: string;
+    description: string;
+    sourceType?: StyleTrack['sourceType'];
+    referenceVideo?: ReferenceVideoAnalysis | null;
+    style: ReferenceStyleSpec;
+  }) => ipcRenderer.invoke('studio:save-track', track) as Promise<StudioStoreSnapshot>,
+  deleteStyleTrack: (trackId: string) =>
+    ipcRenderer.invoke('studio:delete-track', trackId) as Promise<StudioStoreSnapshot>,
+  copyStylePrompt: (trackId: string) =>
+    ipcRenderer.invoke('studio:copy-style-prompt', trackId) as Promise<{ ok: boolean; text: string }>,
+  pickAndAnalyzeReferenceVideo: (trackName?: string) =>
+    ipcRenderer.invoke('studio:analyze-reference-video', trackName) as Promise<{
+      canceled?: boolean;
+      ok: boolean;
+      analysis?: ReferenceVideoAnalysis;
+      suggestedTrack?: StyleTrack;
+      snapshot?: StudioStoreSnapshot;
+      error?: string;
+    }>,
+  createVideoProject: (input: {
+    trackId: string;
+    title: string;
+    topic: string;
+    durationSec?: number;
+    aspectRatio?: '16:9' | '9:16';
+  }) => ipcRenderer.invoke('studio:create-project', input) as Promise<StudioStoreSnapshot>,
+  updateVideoProject: (projectId: string, patch: Partial<VideoProductionProject>) =>
+    ipcRenderer.invoke('studio:update-project', projectId, patch) as Promise<StudioStoreSnapshot>,
+  deleteVideoProject: (projectId: string) =>
+    ipcRenderer.invoke('studio:delete-project', projectId) as Promise<StudioStoreSnapshot>,
+  pickProjectVoiceFile: (projectId: string) =>
+    ipcRenderer.invoke('studio:pick-voice-file', projectId) as Promise<StudioStoreSnapshot | null>,
+  exportProjectScriptText: (projectId: string) =>
+    ipcRenderer.invoke('studio:export-script-text', projectId) as Promise<{
+      ok: boolean;
+      filePath?: string;
+    }>,
+  generateProjectStageWithBrain: (projectId: string, stage: 'script' | 'plan') =>
+    ipcRenderer.invoke('studio:generate-stage', projectId, stage) as Promise<{
+      ok: boolean;
+      error?: string;
+      snapshot: StudioStoreSnapshot;
+    }>,
+  onStudioUpdated: (callback: (snapshot: StudioStoreSnapshot) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: StudioStoreSnapshot) => {
+      callback(payload);
+    };
+    ipcRenderer.on('studio:updated', listener);
+    return () => {
+      ipcRenderer.removeListener('studio:updated', listener);
     };
   },
 

@@ -41,6 +41,18 @@ import {
   TOOL_DEFINITIONS,
 } from './store';
 import {
+  analyzeReferenceVideoFile,
+  buildStylePromptText,
+  createVideoProjectInTrack,
+  deleteStyleTrack,
+  deleteVideoProjectFromStore,
+  generateProjectStageWithBrain,
+  getStudioSnapshot,
+  setStudioSelection,
+  updateVideoProjectInStore,
+  upsertStyleTrack,
+} from './studio';
+import {
   checkGitHubUpdate,
   downloadGitHubUpdate,
   launchDownloadedInstaller,
@@ -58,11 +70,16 @@ import type {
   HardwareInfo,
   InstallProgressEvent,
   McpServerState,
+  ReferenceStyleSpec,
+  ReferenceVideoAnalysis,
   ScanProgressEvent,
   StartupVersionNotice,
+  StudioStoreSnapshot,
+  StyleTrack,
   ToolId,
   ToolsStoreData,
   UpdateDownloadProgress,
+  VideoProductionProject,
 } from './types';
 
 let mainWindow: BrowserWindow | null = null;
@@ -159,6 +176,12 @@ function broadcastBrainsUpdated(snapshot: BrainsSnapshot): void {
 function broadcastMcpUpdated(mcpState: McpServerState): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('mcp:updated', mcpState);
+  }
+}
+
+function broadcastStudioUpdated(studioSnapshot: StudioStoreSnapshot): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('studio:updated', studioSnapshot);
   }
 }
 
@@ -267,6 +290,17 @@ async function startMcpServer(): Promise<void> {
     getToolsData: () => cachedTools,
     getHardware: ensureHardwareLoaded,
     getSettings: ensureSettingsLoaded,
+    getStudioSnapshot,
+    upsertStyleTrackFromAgent: (input) => {
+      const next = upsertStyleTrack({ ...input, sourceType: 'manual' });
+      broadcastStudioUpdated(next);
+      return next;
+    },
+    updateVideoProjectFromAgent: (projectId, patch) => {
+      const next = updateVideoProjectInStore(projectId, patch);
+      broadcastStudioUpdated(next);
+      return next;
+    },
     onStateChanged: (state) => broadcastMcpUpdated(state),
   });
   await mcpServer.start();
@@ -553,6 +587,159 @@ function registerIpcHandlers(): void {
     clipboard.writeText(getCurrentMcpState().token);
     return { ok: true };
   });
+
+  // --- Studio: Reference Style Tracks & Video Production ---
+
+  ipcMain.handle('studio:get-state', async () => {
+    return getStudioSnapshot();
+  });
+
+  ipcMain.handle(
+    'studio:set-selection',
+    async (_event, selection: { activeTrackId?: string; activeProjectId?: string | null }) => {
+      const next = setStudioSelection(selection);
+      broadcastStudioUpdated(next);
+      return next;
+    }
+  );
+
+  ipcMain.handle(
+    'studio:save-track',
+    async (
+      _event,
+      track: {
+        id?: string;
+        name: string;
+        description: string;
+        sourceType?: StyleTrack['sourceType'];
+        referenceVideo?: ReferenceVideoAnalysis | null;
+        style: ReferenceStyleSpec;
+      }
+    ) => {
+      const next = upsertStyleTrack(track);
+      broadcastStudioUpdated(next);
+      return next;
+    }
+  );
+
+  ipcMain.handle('studio:delete-track', async (_event, trackId: string) => {
+    const next = deleteStyleTrack(trackId);
+    broadcastStudioUpdated(next);
+    return next;
+  });
+
+  ipcMain.handle('studio:copy-style-prompt', async (_event, trackId: string) => {
+    const snap = getStudioSnapshot();
+    const track = snap.tracks.find((t) => t.id === trackId) || snap.tracks[0];
+    if (!track) return { ok: false, text: '' };
+    const text = buildStylePromptText(track);
+    clipboard.writeText(text);
+    return { ok: true, text };
+  });
+
+  ipcMain.handle('studio:analyze-reference-video', async (_event, trackName?: string) => {
+    if (!mainWindow) return { canceled: true, ok: false };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: 'اختر فيديو مرجعي لاستخراج الأسلوب',
+      properties: ['openFile'],
+      filters: [
+        { name: 'ملفات الفيديو', extensions: ['mp4', 'mov', 'mkv', 'webm', 'avi'] },
+        { name: 'جميع الملفات', extensions: ['*'] },
+      ],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { canceled: true, ok: false };
+    }
+    const res = await analyzeReferenceVideoFile(picked.filePaths[0], cachedTools, trackName);
+    if (res.snapshot) {
+      broadcastStudioUpdated(res.snapshot);
+    }
+    return res;
+  });
+
+  ipcMain.handle(
+    'studio:create-project',
+    async (
+      _event,
+      input: {
+        trackId: string;
+        title: string;
+        topic: string;
+        durationSec?: number;
+        aspectRatio?: '16:9' | '9:16';
+      }
+    ) => {
+      const next = createVideoProjectInTrack(input);
+      broadcastStudioUpdated(next);
+      return next;
+    }
+  );
+
+  ipcMain.handle(
+    'studio:update-project',
+    async (_event, projectId: string, patch: Partial<VideoProductionProject>) => {
+      const next = updateVideoProjectInStore(projectId, patch);
+      broadcastStudioUpdated(next);
+      return next;
+    }
+  );
+
+  ipcMain.handle('studio:delete-project', async (_event, projectId: string) => {
+    const next = deleteVideoProjectFromStore(projectId);
+    broadcastStudioUpdated(next);
+    return next;
+  });
+
+  ipcMain.handle('studio:pick-voice-file', async (_event, projectId: string) => {
+    if (!mainWindow) return null;
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: 'اختر ملف التعليق الصوتي',
+      properties: ['openFile'],
+      filters: [
+        { name: 'ملفات الصوت', extensions: ['wav', 'mp3', 'm4a', 'ogg', 'flac'] },
+        { name: 'جميع الملفات', extensions: ['*'] },
+      ],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return null;
+    }
+    const next = updateVideoProjectInStore(projectId, {
+      voicePath: picked.filePaths[0],
+      voiceMode: 'local_file',
+    });
+    broadcastStudioUpdated(next);
+    return next;
+  });
+
+  ipcMain.handle('studio:export-script-text', async (_event, projectId: string) => {
+    if (!mainWindow) return { ok: false };
+    const snap = getStudioSnapshot();
+    const project = snap.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false };
+    const saved = await dialog.showSaveDialog(mainWindow, {
+      title: 'تصدير نص السكربت للتسجيل الخارجي',
+      defaultPath: `${project.title.replace(/[\\/:*?"<>|]/g, '_')}.txt`,
+      filters: [{ name: 'ملفات نصية', extensions: ['txt'] }],
+    });
+    if (saved.canceled || !saved.filePath) {
+      return { ok: false };
+    }
+    fs.writeFileSync(saved.filePath, project.scriptText || '', 'utf8');
+    const next = updateVideoProjectInStore(projectId, { voiceMode: 'external_export' });
+    broadcastStudioUpdated(next);
+    return { ok: true, filePath: saved.filePath };
+  });
+
+  ipcMain.handle(
+    'studio:generate-stage',
+    async (_event, projectId: string, stage: 'script' | 'plan') => {
+      const res = await generateProjectStageWithBrain(projectId, stage);
+      if (res.ok) {
+        broadcastStudioUpdated(res.snapshot);
+      }
+      return res;
+    }
+  );
 
   // --- GitHub Updates ---
 

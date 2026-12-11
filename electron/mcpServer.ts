@@ -6,7 +6,10 @@ import type {
   AppSettings,
   HardwareInfo,
   McpServerState,
+  ReferenceStyleSpec,
+  StudioStoreSnapshot,
   ToolsStoreData,
+  VideoProductionProject,
 } from './types';
 
 interface SseClient {
@@ -26,6 +29,17 @@ export interface McpRuntimeContext {
   getToolsData: () => ToolsStoreData;
   getHardware: () => Promise<HardwareInfo>;
   getSettings: () => Promise<AppSettings>;
+  getStudioSnapshot: () => StudioStoreSnapshot;
+  upsertStyleTrackFromAgent: (input: {
+    id?: string;
+    name: string;
+    description: string;
+    style: ReferenceStyleSpec;
+  }) => StudioStoreSnapshot;
+  updateVideoProjectFromAgent: (
+    projectId: string,
+    patch: Partial<VideoProductionProject>
+  ) => StudioStoreSnapshot;
   onStateChanged: (state: McpServerState) => void;
 }
 
@@ -325,6 +339,43 @@ export class LocalMcpServer {
                 properties: {},
               },
             },
+            {
+              name: 'videostudio_get_studio',
+              description:
+                'Get Style Reference Tracks (visual guidelines, characters, backgrounds, palette, HUD coordinates, forbidden rules) and Video Production Projects.',
+              inputSchema: {
+                type: 'object',
+                properties: {},
+              },
+            },
+            {
+              name: 'videostudio_upsert_style_track',
+              description:
+                'Create or update a Reference Style Track in VideoStudio based on analyzed reference videos or guidelines.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', description: 'Optional existing track ID to update.' },
+                  name: { type: 'string', description: 'Style track name.' },
+                  description: { type: 'string', description: 'Short track summary.' },
+                  style: { type: 'object', description: 'Structured ReferenceStyleSpec JSON object.' },
+                },
+                required: ['name', 'style'],
+              },
+            },
+            {
+              name: 'videostudio_update_video_project',
+              description:
+                'Update a Video Production Project inside VideoStudio (scriptText, titleSuggestions, selectedTitle, words, scenes, currentStage).',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  projectId: { type: 'string' },
+                  patch: { type: 'object' },
+                },
+                required: ['projectId', 'patch'],
+              },
+            },
           ],
         },
       };
@@ -405,6 +456,120 @@ export class LocalMcpServer {
             ],
           },
         };
+      }
+
+      if (toolName === 'videostudio_get_studio') {
+        const snap = this.ctx.getStudioSnapshot();
+        const sanitizedTracks = snap.tracks.map((t) => ({
+          ...t,
+          referenceVideo: t.referenceVideo
+            ? {
+                ...t.referenceVideo,
+                frames: t.referenceVideo.frames.map((f) => ({
+                  index: f.index,
+                  timestampSec: f.timestampSec,
+                  filePath: f.filePath,
+                })),
+              }
+            : null,
+        }));
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  {
+                    activeTrackId: snap.activeTrackId,
+                    activeProjectId: snap.activeProjectId,
+                    tracks: sanitizedTracks,
+                    projects: snap.projects,
+                  },
+                  null,
+                  2
+                ),
+              },
+            ],
+          },
+        };
+      }
+
+      if (toolName === 'videostudio_upsert_style_track') {
+        const name = typeof args.name === 'string' ? args.name : 'مسار أسلوب من الوكيل';
+        const description = typeof args.description === 'string' ? args.description : '';
+        const id = typeof args.id === 'string' ? args.id : undefined;
+        const style = args.style as ReferenceStyleSpec | undefined;
+        if (!style || typeof style !== 'object') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id ?? null,
+            error: { code: -32602, message: 'style object is required' },
+          };
+        }
+        const nextSnap = this.ctx.upsertStyleTrackFromAgent({
+          id,
+          name,
+          description,
+          style,
+        });
+        return {
+          jsonrpc: '2.0',
+          id: rpc.id ?? null,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  ok: true,
+                  activeTrackId: nextSnap.activeTrackId,
+                  tracksCount: nextSnap.tracks.length,
+                }),
+              },
+            ],
+          },
+        };
+      }
+
+      if (toolName === 'videostudio_update_video_project') {
+        const projectId = typeof args.projectId === 'string' ? args.projectId : '';
+        const patch = args.patch as Partial<VideoProductionProject> | undefined;
+        if (!projectId || !patch || typeof patch !== 'object') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id ?? null,
+            error: { code: -32602, message: 'projectId and patch object are required' },
+          };
+        }
+        try {
+          const nextSnap = this.ctx.updateVideoProjectFromAgent(projectId, patch);
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id ?? null,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: true,
+                    projectId,
+                    projectsCount: nextSnap.projects.length,
+                  }),
+                },
+              ],
+            },
+          };
+        } catch (err) {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id ?? null,
+            error: {
+              code: -32000,
+              message: err instanceof Error ? err.message : 'Failed to update project',
+            },
+          };
+        }
       }
 
       return {

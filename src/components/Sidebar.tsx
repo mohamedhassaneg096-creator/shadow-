@@ -1,6 +1,6 @@
-import { Cpu, SlidersHorizontal, Wrench } from 'lucide-react';
+import { Clapperboard, Cpu, SlidersHorizontal, Wrench } from 'lucide-react';
 
-export type ActiveTab = 'tools' | 'brains' | 'settings';
+export type ActiveTab = 'tools' | 'brains' | 'settings' | 'studio';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -9,6 +9,7 @@ interface SidebarProps {
   workingCount: number | null;
   totalCount: number | null;
   connectedAgentsCount: number | null;
+  studioProjectsCount: number | null;
 }
 
 export function Sidebar({
@@ -18,6 +19,7 @@ export function Sidebar({
   workingCount,
   totalCount,
   connectedAgentsCount,
+  studioProjectsCount,
 }: SidebarProps) {
   return (
     <aside className="w-60 shrink-0 border-l border-slate-800/90 bg-[#0F1521] flex flex-col justify-between select-none">
@@ -108,12 +110,33 @@ export function Sidebar({
               <span>إعدادات الأداء والنظام</span>
             </span>
           </button>
+
+          {/* 4th Tab: Video Production Studio */}
+          <button
+            type="button"
+            onClick={() => onSelectTab('studio')}
+            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'studio'
+                ? 'bg-blue-600/15 text-blue-400 border border-blue-500/30'
+                : 'text-slate-300 hover:bg-slate-800/60 hover:text-slate-100 border border-transparent'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Clapperboard className="w-4 h-4 shrink-0" />
+              <span>إنتاج الفيديوهات</span>
+            </span>
+            {isDesktop && studioProjectsCount !== null && studioProjectsCount > 0 && (
+              <span className="text-xs text-slate-400 tabular-nums">
+                {studioProjectsCount}
+              </span>
+            )}
+          </button>
         </nav>
       </div>
 
       {/* Quiet Stage Note */}
       <div className="px-5 py-4 border-t border-slate-800/80 text-xs text-slate-400 space-y-1">
-        <div>المرحلة أ · العقول و MCP</div>
+        <div>استوديو الإنتاج والأسلوب</div>
         <div className="text-slate-500">
           {isDesktop ? 'وضع سطح المكتب المثبت' : 'معاينة المتصفح'}
         </div>

@@ -4,6 +4,7 @@ import { BrainsView } from './components/BrainsView';
 import { BrowserNotice } from './components/BrowserNotice';
 import { SettingsView } from './components/SettingsView';
 import { ActiveTab, Sidebar } from './components/Sidebar';
+import { StudioView } from './components/StudioView';
 import { ToolsView } from './components/ToolsView';
 import type {
   AgentId,
@@ -18,11 +19,15 @@ import type {
   InstallProgressEvent,
   McpServerState,
   OfflineUpdateInspectResult,
+  ReferenceStyleSpec,
   StartupVersionNotice,
+  StudioStoreSnapshot,
+  StyleTrack,
   ToolId,
   ToolsStoreData,
   UpdateCheckResult,
   UpdateDownloadProgress,
+  VideoProductionProject,
 } from './types/electron';
 
 export default function App() {
@@ -30,6 +35,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('tools');
   const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
   const [brains, setBrains] = useState<BrainsSnapshot | null>(null);
+  const [studio, setStudio] = useState<StudioStoreSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
@@ -44,14 +50,16 @@ export default function App() {
   const refreshInitialState = useCallback(async () => {
     if (!window.electronAPI) return;
     try {
-      const [state, brainsState, backupsList, notice] = await Promise.all([
+      const [state, brainsState, studioState, backupsList, notice] = await Promise.all([
         window.electronAPI.getInitialState(),
         window.electronAPI.getBrainsState(),
+        window.electronAPI.getStudioState(),
         window.electronAPI.listDeltaBackups(),
         window.electronAPI.getStartupVersionNotice(),
       ]);
       setSnapshot(state);
       setBrains(brainsState);
+      setStudio(studioState);
       setDeltaBackups(backupsList);
       if (notice) setStartupNotice(notice);
     } catch (err) {
@@ -84,6 +92,10 @@ export default function App() {
       setBrains((prev) => (prev ? { ...prev, mcp: nextMcp } : prev));
     });
 
+    const unsubStudio = window.electronAPI.onStudioUpdated((nextStudio: StudioStoreSnapshot) => {
+      setStudio(nextStudio);
+    });
+
     const unsubUpdateProgress = window.electronAPI.onUpdateDownloadProgress((prog) => {
       setUpdateDownload(prog);
     });
@@ -112,6 +124,7 @@ export default function App() {
       unsubSettings();
       unsubBrains();
       unsubMcp();
+      unsubStudio();
       unsubUpdateProgress();
       unsubDeltaProgress();
       unsubStartupNotice();
@@ -220,6 +233,100 @@ export default function App() {
     if (!window.electronAPI) return false;
     const res = await window.electronAPI.copyMcpToken();
     return res.ok;
+  };
+
+  // Studio handlers
+  const handleSelectStudioTrack = async (trackId: string) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.setStudioSelection({ activeTrackId: trackId });
+    setStudio(next);
+  };
+
+  const handleSelectStudioProject = async (projectId: string | null) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.setStudioSelection({ activeProjectId: projectId });
+    setStudio(next);
+  };
+
+  const handleSaveStyleTrack = async (track: {
+    id?: string;
+    name: string;
+    description: string;
+    sourceType?: StyleTrack['sourceType'];
+    style: ReferenceStyleSpec;
+  }) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.saveStyleTrack(track);
+    setStudio(next);
+  };
+
+  const handleDeleteStyleTrack = async (trackId: string) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.deleteStyleTrack(trackId);
+    setStudio(next);
+  };
+
+  const handleCopyStylePrompt = async (trackId: string) => {
+    if (!window.electronAPI) return false;
+    const res = await window.electronAPI.copyStylePrompt(trackId);
+    return res.ok;
+  };
+
+  const handleAnalyzeReferenceVideo = async (trackName?: string) => {
+    if (!window.electronAPI) return { ok: false, error: 'غير متاح' };
+    const res = await window.electronAPI.pickAndAnalyzeReferenceVideo(trackName);
+    if (res.snapshot) {
+      setStudio(res.snapshot);
+    }
+    return { canceled: res.canceled, ok: res.ok, error: res.error };
+  };
+
+  const handleCreateVideoProject = async (input: {
+    trackId: string;
+    title: string;
+    topic: string;
+    durationSec?: number;
+    aspectRatio?: '16:9' | '9:16';
+  }) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.createVideoProject(input);
+    setStudio(next);
+  };
+
+  const handleUpdateVideoProject = async (
+    projectId: string,
+    patch: Partial<VideoProductionProject>
+  ) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.updateVideoProject(projectId, patch);
+    setStudio(next);
+  };
+
+  const handleDeleteVideoProject = async (projectId: string) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.deleteVideoProject(projectId);
+    setStudio(next);
+  };
+
+  const handlePickProjectVoiceFile = async (projectId: string) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.pickProjectVoiceFile(projectId);
+    if (next) setStudio(next);
+  };
+
+  const handleExportProjectScriptText = async (projectId: string) => {
+    if (!window.electronAPI) return { ok: false };
+    return window.electronAPI.exportProjectScriptText(projectId);
+  };
+
+  const handleGenerateProjectStageWithBrain = async (
+    projectId: string,
+    stage: 'script' | 'plan'
+  ) => {
+    if (!window.electronAPI) return { ok: false, error: 'غير متاح' };
+    const res = await window.electronAPI.generateProjectStageWithBrain(projectId, stage);
+    setStudio(res.snapshot);
+    return { ok: res.ok, error: res.error };
   };
 
   const handleCheckUpdates = async (githubRepo: string) => {
@@ -332,6 +439,7 @@ export default function App() {
   const connectedAgentsCount = brains
     ? brains.mcp.agents.filter((a) => a.connected).length
     : null;
+  const studioProjectsCount = studio ? studio.projects.length : null;
 
   return (
     <div className="h-screen w-full flex bg-[#0B0F17] text-slate-100 overflow-hidden">
@@ -342,6 +450,7 @@ export default function App() {
         workingCount={workingCount}
         totalCount={totalCount}
         connectedAgentsCount={connectedAgentsCount}
+        studioProjectsCount={studioProjectsCount}
       />
 
       <main className="flex-1 overflow-y-auto px-8 py-7">
@@ -352,7 +461,7 @@ export default function App() {
             <div className="rounded-xl border border-red-500/30 bg-red-950/20 p-6 text-sm text-red-200">
               {loadError}
             </div>
-          ) : !snapshot || !brains ? (
+          ) : !snapshot || !brains || !studio ? (
             <div className="flex items-center justify-center py-24 text-sm text-slate-400 gap-3">
               <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
               <span>جاري تهيئة البيئة وقراءة مواصفات الجهاز...</span>
@@ -380,6 +489,23 @@ export default function App() {
               onRegenerateMcpToken={handleRegenerateMcpToken}
               onCopyAgentSetup={handleCopyAgentSetup}
               onCopyMcpToken={handleCopyMcpToken}
+            />
+          ) : activeTab === 'studio' ? (
+            <StudioView
+              studio={studio}
+              brains={brains}
+              onSelectTrack={handleSelectStudioTrack}
+              onSelectProject={handleSelectStudioProject}
+              onSaveTrack={handleSaveStyleTrack}
+              onDeleteTrack={handleDeleteStyleTrack}
+              onCopyStylePrompt={handleCopyStylePrompt}
+              onAnalyzeReferenceVideo={handleAnalyzeReferenceVideo}
+              onCreateProject={handleCreateVideoProject}
+              onUpdateProject={handleUpdateVideoProject}
+              onDeleteProject={handleDeleteVideoProject}
+              onPickVoiceFile={handlePickProjectVoiceFile}
+              onExportScriptText={handleExportProjectScriptText}
+              onGenerateStageWithBrain={handleGenerateProjectStageWithBrain}
             />
           ) : (
             <SettingsView
