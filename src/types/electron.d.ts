@@ -26,6 +26,7 @@ export type {
   InstallStepStatus,
   McpServerState,
   OfflineUpdateInspectResult,
+  OneClickUpdateResult,
   PerformanceMode,
   ReferenceStyleSpec,
   ReferenceVideoAnalysis,

@@ -20,6 +20,8 @@ import {
   applyStagedUpdateAndRestart,
   checkGitHubDeltaUpdate,
   checkPendingBootRecovery,
+  DEFAULT_UPDATE_BRANCH,
+  DEFAULT_UPDATE_REPO,
   downloadAndStageGitHubDelta,
   getGithubTokenPublicInfo,
   inspectAndStageOfflineUpdate,
@@ -70,6 +72,7 @@ import type {
   HardwareInfo,
   InstallProgressEvent,
   McpServerState,
+  OneClickUpdateResult,
   ReferenceStyleSpec,
   ReferenceVideoAnalysis,
   ScanProgressEvent,
@@ -793,8 +796,8 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('updates:delta-check', async (_event, githubRepo: string, branch?: string) => {
-    const repo = (githubRepo || '').trim();
-    const nextBranch = (branch || 'main').trim() || 'main';
+    const repo = (githubRepo || '').trim() || DEFAULT_UPDATE_REPO;
+    const nextBranch = (branch || DEFAULT_UPDATE_BRANCH).trim() || DEFAULT_UPDATE_BRANCH;
     const current = await ensureSettingsLoaded();
     if (repo !== current.githubRepo || nextBranch !== current.githubBranch) {
       const next = { ...current, githubRepo: repo, githubBranch: nextBranch };
@@ -806,12 +809,72 @@ function registerIpcHandlers(): void {
     return checkGitHubDeltaUpdate(repo, nextBranch);
   });
 
+  ipcMain.handle('updates:one-click-patch', async (): Promise<OneClickUpdateResult> => {
+    const current = await ensureSettingsLoaded();
+    const repo = (current.githubRepo || '').trim() || DEFAULT_UPDATE_REPO;
+    const branch = (current.githubBranch || '').trim() || DEFAULT_UPDATE_BRANCH;
+    const checkResult = await checkGitHubDeltaUpdate(repo, branch);
+
+    if (checkResult.error) {
+      return {
+        ok: false,
+        status: 'error',
+        checkResult,
+        error: checkResult.error,
+      };
+    }
+
+    if (!checkResult.hasChanges) {
+      return {
+        ok: true,
+        status: 'up_to_date',
+        checkResult,
+      };
+    }
+
+    const staged = await downloadAndStageGitHubDelta(
+      repo,
+      branch,
+      checkResult,
+      broadcastDeltaProgress
+    );
+    if (!staged.ok || !staged.stagingId) {
+      return {
+        ok: false,
+        status: 'error',
+        checkResult,
+        error: staged.error || 'فشل تنزيل التحديث الجزئي',
+      };
+    }
+
+    const applied = applyStagedUpdateAndRestart(staged.stagingId, () => {
+      isQuitting = true;
+      mcpServer?.stop();
+    });
+    if (!applied.ok) {
+      return {
+        ok: false,
+        status: 'error',
+        checkResult,
+        error: applied.error || 'تعذر تطبيق التحديث وإعادة التشغيل',
+      };
+    }
+
+    return {
+      ok: true,
+      status: 'applying',
+      checkResult,
+    };
+  });
+
   ipcMain.handle(
     'updates:delta-apply',
     async (_event, githubRepo: string, branch: string, checkResult: DeltaCheckResult) => {
+      const repo = (githubRepo || '').trim() || DEFAULT_UPDATE_REPO;
+      const nextBranch = (branch || DEFAULT_UPDATE_BRANCH).trim() || DEFAULT_UPDATE_BRANCH;
       const staged = await downloadAndStageGitHubDelta(
-        githubRepo,
-        branch,
+        repo,
+        nextBranch,
         checkResult,
         broadcastDeltaProgress
       );

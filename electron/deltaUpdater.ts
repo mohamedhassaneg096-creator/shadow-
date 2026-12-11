@@ -14,6 +14,9 @@ import type {
 import { decryptSecret, encryptSecret, maskSecret } from './vault';
 import { extractZipSafely } from './zipSafe';
 
+export const DEFAULT_UPDATE_REPO = 'mohamedhassaneg096-creator/shadow-';
+export const DEFAULT_UPDATE_BRANCH = 'main';
+
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH_PATTERN = /^[A-Za-z0-9_.\-\/]+$/;
 const MAX_BACKUPS = 5;
@@ -54,6 +57,7 @@ const PROTECTED_FILENAMES = new Set([
   'settings.json',
   'tools.json',
   'brains.json',
+  'studio.json',
   'updater-secret.json',
   '.vault-key',
   '.mcp-auth',
@@ -153,17 +157,18 @@ function getSecretFilePath(): string {
   return path.resolve(app.getPath('userData'), 'updater-secret.json');
 }
 
-export function normalizeRepoName(rawRepo: string): string {
-  return rawRepo
+export function normalizeRepoName(rawRepo?: string | null): string {
+  const cleaned = (rawRepo || '')
     .trim()
     .replace(/^https?:\/\/github\.com\//i, '')
     .replace(/\.git$/i, '')
     .replace(/\/+$/, '');
+  return cleaned || DEFAULT_UPDATE_REPO;
 }
 
 export function normalizeBranchName(rawBranch?: string | null): string {
-  const b = (rawBranch || 'main').trim();
-  return b || 'main';
+  const b = (rawBranch || DEFAULT_UPDATE_BRANCH).trim();
+  return b || DEFAULT_UPDATE_BRANCH;
 }
 
 export function isValidRepoAndBranch(repo: string, branch: string): boolean {

@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { BrainsView } from './components/BrainsView';
-import { BrowserNotice } from './components/BrowserNotice';
 import { SettingsView } from './components/SettingsView';
 import { ActiveTab, Sidebar } from './components/Sidebar';
 import { StudioView } from './components/StudioView';
 import { ToolsView } from './components/ToolsView';
 import {
+  copyPreviewAgentSetup,
   copyPreviewStylePrompt,
+  createPreviewAppSnapshot,
   createPreviewVideoProject,
+  deletePreviewBrainProfile,
   deletePreviewStyleTrack,
   deletePreviewVideoProject,
   EMPTY_PREVIEW_BRAINS,
+  loadPreviewBrains,
   loadPreviewStudio,
+  savePreviewBrainProfile,
+  savePreviewSettings,
   savePreviewStudio,
+  setPreviewBrainRoles,
+  testPreviewBrainProfile,
   updatePreviewVideoProject,
   upsertPreviewStyleTrack,
 } from './utils/previewStudioStore';
@@ -30,6 +37,7 @@ import type {
   InstallProgressEvent,
   McpServerState,
   OfflineUpdateInspectResult,
+  OneClickUpdateResult,
   ReferenceStyleSpec,
   StartupVersionNotice,
   StudioStoreSnapshot,
@@ -44,11 +52,16 @@ import type {
 export default function App() {
   const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI);
   const [activeTab, setActiveTab] = useState<ActiveTab>('tools');
-  const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
-  const [brains, setBrains] = useState<BrainsSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(() =>
+    typeof window !== 'undefined' && !window.electronAPI ? createPreviewAppSnapshot() : null
+  );
+  const [brains, setBrains] = useState<BrainsSnapshot | null>(() =>
+    typeof window !== 'undefined' && !window.electronAPI ? loadPreviewBrains() : null
+  );
   const [studio, setStudio] = useState<StudioStoreSnapshot | null>(() =>
     typeof window !== 'undefined' && !window.electronAPI ? loadPreviewStudio() : null
   );
+  const [previewNotice, setPreviewNotice] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
@@ -146,14 +159,20 @@ export default function App() {
   }, [refreshInitialState]);
 
   const handleRescanAll = async () => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('فحص أدوات الجهاز الفعلي يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     const updated = await window.electronAPI.rescanAllTools();
     setSnapshot((prev) => (prev ? { ...prev, toolsData: updated } : prev));
     await refreshInitialState();
   };
 
   const handlePickManualPath = async (toolId: ToolId) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('تحديد المسارات من القرص يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     const updatedRecord = await window.electronAPI.pickAndVerifyToolPath(toolId);
     if (!updatedRecord) return;
     setSnapshot((prev) => {
@@ -173,19 +192,35 @@ export default function App() {
   };
 
   const handleSaveSettings = async (partial: Partial<AppSettings>) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: savePreviewSettings(prev.settings, partial),
+            }
+          : prev
+      );
+      return;
+    }
     const next = await window.electronAPI.saveSettings(partial);
     setSnapshot((prev) => (prev ? { ...prev, settings: next } : prev));
   };
 
   const handleCopyReport = async (): Promise<boolean> => {
-    if (!window.electronAPI) return false;
+    if (!window.electronAPI) {
+      setPreviewNotice('تقرير الفحص التفصيلي يتاح بعد إجراء فحص حقيقي داخل نسخة Windows المثبتة.');
+      return false;
+    }
     const res = await window.electronAPI.copyDiagnosticReport();
     return res.ok;
   };
 
   const handleInstallTool = async (toolId: ToolId) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('تنزيل وتثبيت الأدوات على الجهاز يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     setInstallLogs([]);
     const res = await window.electronAPI.installAndVerifyTool(toolId);
     setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
@@ -193,7 +228,10 @@ export default function App() {
   };
 
   const handleRunOrderedSetup = async () => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('التجهيز التلقائي بالترتيب يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     setInstallLogs([]);
     const res = await window.electronAPI.runOrderedAutoSetup();
     setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
@@ -206,44 +244,69 @@ export default function App() {
   };
 
   const handleSaveBrainProfile = async (input: BrainProfileInput) => {
-    const next = await window.electronAPI!.saveBrainProfile(input);
+    if (!window.electronAPI) {
+      const next = savePreviewBrainProfile(brains ?? EMPTY_PREVIEW_BRAINS, input);
+      setBrains(next);
+      return next;
+    }
+    const next = await window.electronAPI.saveBrainProfile(input);
     setBrains(next);
     return next;
   };
 
   const handleDeleteBrainProfile = async (id: string) => {
-    const next = await window.electronAPI!.deleteBrainProfile(id);
+    if (!window.electronAPI) {
+      const next = deletePreviewBrainProfile(brains ?? EMPTY_PREVIEW_BRAINS, id);
+      setBrains(next);
+      return next;
+    }
+    const next = await window.electronAPI.deleteBrainProfile(id);
     setBrains(next);
     return next;
   };
 
   const handleTestBrainProfile = async (id: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setBrains((prev) => (prev ? testPreviewBrainProfile(prev, id) : prev));
+      return;
+    }
     const res = await window.electronAPI.testBrainProfile(id);
     setBrains(res.snapshot);
   };
 
   const handleSetBrainRoles = async (roles: BrainRoleSelection) => {
-    if (!window.electronAPI) return { ok: false, error: 'غير متاح' };
+    if (!window.electronAPI) {
+      const res = setPreviewBrainRoles(brains ?? EMPTY_PREVIEW_BRAINS, roles);
+      setBrains(res.snapshot);
+      return { ok: res.ok, error: res.error };
+    }
     const res = await window.electronAPI.setBrainRoles(roles);
     setBrains(res.snapshot);
     return { ok: res.ok, error: res.error };
   };
 
   const handleRegenerateMcpToken = async () => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('تجديد رمز MCP يتم داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     const next = await window.electronAPI.regenerateMcpToken();
     setBrains(next);
   };
 
   const handleCopyAgentSetup = async (agentId: AgentId): Promise<boolean> => {
-    if (!window.electronAPI) return false;
+    if (!window.electronAPI) {
+      return copyPreviewAgentSetup(agentId);
+    }
     const res = await window.electronAPI.copyAgentSetup(agentId);
     return res.ok;
   };
 
   const handleCopyMcpToken = async (): Promise<boolean> => {
-    if (!window.electronAPI) return false;
+    if (!window.electronAPI) {
+      setPreviewNotice('رمز MCP الفعلي يتوفر عند تشغيل خادم 127.0.0.1 داخل نسخة Windows المثبتة.');
+      return false;
+    }
     const res = await window.electronAPI.copyMcpToken();
     return res.ok;
   };
@@ -395,7 +458,10 @@ export default function App() {
   };
 
   const handleCheckUpdates = async (githubRepo: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('فحص إصدارات GitHub Releases يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     setUpdateDownload(null);
     const result = await window.electronAPI.checkForUpdates(githubRepo);
     setUpdateCheck(result);
@@ -405,7 +471,10 @@ export default function App() {
   };
 
   const handleDownloadUpdate = async (downloadUrl: string, assetName: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('تنزيل المثبت يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     const res = await window.electronAPI.downloadUpdate(downloadUrl, assetName);
     if (!res.ok && res.error) {
       setUpdateDownload({
@@ -433,13 +502,38 @@ export default function App() {
   };
 
   const handleSaveGithubToken = async (token: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('حفظ رمز GitHub مشفراً يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     const next = await window.electronAPI.saveGithubToken(token);
     setSnapshot((prev) => (prev ? { ...prev, settings: next } : prev));
   };
 
   const handleCheckDeltaUpdates = async (githubRepo: string, branch: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setDeltaCheck({
+        checkedAt: new Date().toISOString(),
+        repo: githubRepo,
+        branch,
+        currentVersion: '1.3.0',
+        remoteVersion: null,
+        commitSha: null,
+        treeSha: null,
+        hasChanges: false,
+        addedCount: 0,
+        modifiedCount: 0,
+        removedCount: 0,
+        estimatedDownloadBytes: 0,
+        items: [],
+        requiresFullInstaller: false,
+        fullInstallerReasons: [],
+        truncatedTree: false,
+        error:
+          'فحص التحديثات الجزئية ومقارنة بصمة SHA-1 للملفات المحلية يعمل داخل نسخة Windows المثبتة فقط.',
+      });
+      return;
+    }
     setDeltaDownload(null);
     const result = await window.electronAPI.checkDeltaUpdate(githubRepo, branch);
     setDeltaCheck(result);
@@ -469,8 +563,27 @@ export default function App() {
     }
   };
 
+  const handleOneClickPatchUpdate = async (): Promise<OneClickUpdateResult> => {
+    if (!window.electronAPI) {
+      return {
+        ok: false,
+        status: 'error',
+        error: 'التحديث السلس بضغطة واحدة وتنزيل الملفات المتغيرة فقط يعمل داخل نسخة Windows المثبتة فقط.',
+      };
+    }
+    setDeltaDownload(null);
+    const res = await window.electronAPI.runOneClickPatchUpdate();
+    if (res.checkResult) {
+      setDeltaCheck(res.checkResult);
+    }
+    return res;
+  };
+
   const handleRefreshBackups = async () => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('النسخ الاحتياطية للملفات تُدار داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     const list = await window.electronAPI.listDeltaBackups();
     setDeltaBackups(list);
   };
@@ -484,7 +597,10 @@ export default function App() {
   };
 
   const handlePickOfflineSource = async (mode: 'zip' | 'folder') => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setPreviewNotice('اختيار ملف ZIP أو مجلد محلي للتحديث يعمل داخل نسخة Windows المثبتة فقط.');
+      return;
+    }
     const res = await window.electronAPI.pickOfflineUpdateSource(mode);
     if (res) setOfflineInspect(res);
   };
@@ -506,11 +622,16 @@ export default function App() {
     : null;
   const studioProjectsCount = studio ? studio.projects.length : null;
 
+  const handleSelectTab = (tab: ActiveTab) => {
+    setPreviewNotice(null);
+    setActiveTab(tab);
+  };
+
   return (
     <div className="h-screen w-full flex bg-[#0B0F17] text-slate-100 overflow-hidden">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         isDesktop={isElectron}
         workingCount={workingCount}
         totalCount={totalCount}
@@ -520,27 +641,7 @@ export default function App() {
 
       <main className="flex-1 overflow-y-auto px-8 py-7">
         <div className="max-w-5xl mx-auto">
-          {!isElectron && activeTab !== 'studio' ? (
-            <BrowserNotice activeTab={activeTab} />
-          ) : !isElectron && activeTab === 'studio' && studio ? (
-            <StudioView
-              isDesktop={false}
-              studio={studio}
-              brains={EMPTY_PREVIEW_BRAINS}
-              onSelectTrack={handleSelectStudioTrack}
-              onSelectProject={handleSelectStudioProject}
-              onSaveTrack={handleSaveStyleTrack}
-              onDeleteTrack={handleDeleteStyleTrack}
-              onCopyStylePrompt={handleCopyStylePrompt}
-              onAnalyzeReferenceVideo={handleAnalyzeReferenceVideo}
-              onCreateProject={handleCreateVideoProject}
-              onUpdateProject={handleUpdateVideoProject}
-              onDeleteProject={handleDeleteVideoProject}
-              onPickVoiceFile={handlePickProjectVoiceFile}
-              onExportScriptText={handleExportProjectScriptText}
-              onGenerateStageWithBrain={handleGenerateProjectStageWithBrain}
-            />
-          ) : loadError ? (
+          {loadError ? (
             <div className="rounded-xl border border-red-500/30 bg-red-950/20 p-6 text-sm text-red-200">
               {loadError}
             </div>
@@ -551,6 +652,8 @@ export default function App() {
             </div>
           ) : activeTab === 'tools' ? (
             <ToolsView
+              isDesktop={isElectron}
+              previewNotice={previewNotice}
               toolsData={snapshot.toolsData}
               scanProgress={snapshot.scanProgress}
               installProgress={installProgress}
@@ -564,6 +667,8 @@ export default function App() {
             />
           ) : activeTab === 'brains' ? (
             <BrainsView
+              isDesktop={isElectron}
+              previewNotice={previewNotice}
               brains={brains}
               onSaveProfile={handleSaveBrainProfile}
               onDeleteProfile={handleDeleteBrainProfile}
@@ -575,7 +680,7 @@ export default function App() {
             />
           ) : activeTab === 'studio' ? (
             <StudioView
-              isDesktop={true}
+              isDesktop={isElectron}
               studio={studio}
               brains={brains}
               onSelectTrack={handleSelectStudioTrack}
@@ -593,6 +698,8 @@ export default function App() {
             />
           ) : (
             <SettingsView
+              isDesktop={isElectron}
+              previewNotice={previewNotice}
               hardware={snapshot.hardware}
               settings={snapshot.settings}
               appVersion={snapshot.appVersion}
@@ -612,6 +719,7 @@ export default function App() {
               onInstallUpdate={handleInstallUpdate}
               onOpenReleasePage={handleOpenReleasePage}
               onCheckDeltaUpdates={handleCheckDeltaUpdates}
+              onOneClickPatchUpdate={handleOneClickPatchUpdate}
               onApplyDeltaUpdate={handleApplyDeltaUpdate}
               onRefreshBackups={handleRefreshBackups}
               onRollbackToBackup={handleRollbackToBackup}

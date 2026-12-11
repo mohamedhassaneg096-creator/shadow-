@@ -179,6 +179,13 @@ export interface StartupVersionNotice {
   error: string | null;
 }
 
+export interface OneClickUpdateResult {
+  ok: boolean;
+  status: 'up_to_date' | 'applying' | 'error';
+  checkResult?: DeltaCheckResult;
+  error?: string;
+}
+
 export interface ScanProgressEvent {
   inProgress: boolean;
   currentToolId: ToolId | null;
@@ -542,6 +549,7 @@ export interface ElectronAPI {
   // Delta Updates & Version Management
   saveGithubToken: (token: string) => Promise<AppSettings>;
   checkDeltaUpdate: (githubRepo: string, branch?: string) => Promise<DeltaCheckResult>;
+  runOneClickPatchUpdate: () => Promise<OneClickUpdateResult>;
   stageAndApplyDeltaUpdate: (
     githubRepo: string,
     branch: string,

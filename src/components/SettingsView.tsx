@@ -34,6 +34,7 @@ import type {
   DetectedWhisperModel,
   HardwareInfo,
   OfflineUpdateInspectResult,
+  OneClickUpdateResult,
   PerformanceMode,
   StartupVersionNotice,
   UpdateCheckResult,
@@ -41,6 +42,8 @@ import type {
 } from '../types/electron';
 
 interface SettingsViewProps {
+  isDesktop?: boolean;
+  previewNotice?: string | null;
   hardware: HardwareInfo;
   settings: AppSettings;
   appVersion: string;
@@ -60,6 +63,7 @@ interface SettingsViewProps {
   onInstallUpdate: (filePath: string) => Promise<void>;
   onOpenReleasePage: (releaseUrl: string) => Promise<void>;
   onCheckDeltaUpdates: (githubRepo: string, branch: string) => Promise<void>;
+  onOneClickPatchUpdate: () => Promise<OneClickUpdateResult>;
   onApplyDeltaUpdate: (
     githubRepo: string,
     branch: string,
@@ -168,6 +172,8 @@ function backupSourceLabel(source: DeltaBackupRecord['source']): string {
 }
 
 export function SettingsView({
+  isDesktop = true,
+  previewNotice = null,
   hardware,
   settings,
   appVersion,
@@ -187,6 +193,7 @@ export function SettingsView({
   onInstallUpdate,
   onOpenReleasePage,
   onCheckDeltaUpdates,
+  onOneClickPatchUpdate,
   onApplyDeltaUpdate,
   onRefreshBackups,
   onRollbackToBackup,
@@ -199,6 +206,7 @@ export function SettingsView({
     settings.githubRepo || 'mohamedhassaneg096-creator/shadow-'
   );
   const [branchInput, setBranchInput] = useState(settings.githubBranch || 'main');
+  const [showAdvancedSource, setShowAdvancedSource] = useState(false);
   const [repoSavedFlag, setRepoSavedFlag] = useState(false);
   const [savingRepo, setSavingRepo] = useState(false);
 
@@ -207,6 +215,8 @@ export function SettingsView({
   const [savingToken, setSavingToken] = useState(false);
   const [tokenSavedFlag, setTokenSavedFlag] = useState(false);
 
+  const [oneClickRunning, setOneClickRunning] = useState(false);
+  const [oneClickMessage, setOneClickMessage] = useState<string | null>(null);
   const [checkingDelta, setCheckingDelta] = useState(false);
   const [applyingDelta, setApplyingDelta] = useState(false);
   const [showFilesList, setShowFilesList] = useState(false);
@@ -289,11 +299,33 @@ export function SettingsView({
 
   const handleCheckDelta = async () => {
     setDeltaError(null);
+    setOneClickMessage(null);
     setCheckingDelta(true);
     try {
       await onCheckDeltaUpdates(repoInput.trim(), branchInput.trim() || 'main');
     } finally {
       setCheckingDelta(false);
+    }
+  };
+
+  const handleOneClickPatch = async () => {
+    setDeltaError(null);
+    setOneClickMessage(null);
+    setOneClickRunning(true);
+    try {
+      const res = await onOneClickPatchUpdate();
+      if (!res.ok) {
+        setDeltaError(res.error || 'تعذر إتمام التحديث السلس');
+      } else if (res.status === 'up_to_date') {
+        setOneClickMessage('تطبيقك محدّث بالفعل لأحدث إصدار — لا توجد ملفات متغيرة للتنزيل.');
+      } else if (res.status === 'applying') {
+        setOneClickMessage('تم تنزيل الملفات المتغيرة والتحقق منها — جاري تطبيق التحديث وإعادة التشغيل...');
+      }
+    } catch (err) {
+      setDeltaError(err instanceof Error ? err.message : 'تعذر بدء التحديث');
+      setOneClickRunning(false);
+    } finally {
+      setOneClickRunning(false);
     }
   };
 
@@ -401,6 +433,20 @@ export function SettingsView({
         )}
       </div>
 
+      {!isDesktop && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div>
+              معاينة المتصفح — قراءة مواصفات المعالج والرامات وكرت الشاشة ونظام التحديث الجزئي من
+              GitHub تعمل داخل نسخة Windows المثبتة فقط. تغييرات التفضيلات هنا تُحفظ محلياً في
+              المتصفح للمعاينة.
+            </div>
+            {previewNotice && <div className="text-amber-300 font-medium">{previewNotice}</div>}
+          </div>
+        </div>
+      )}
+
       {/* Hardware Specifications & Live Allocation Section */}
       <section className="space-y-3">
         <h2 className="text-base font-semibold text-slate-200">
@@ -459,11 +505,17 @@ export function SettingsView({
               </span>
             </div>
             <div dir="ltr" className="text-xl font-semibold text-slate-100 tabular-nums text-right">
-              {formatRamGB(hardware.totalRamBytes)}
+              {hardware.totalRamBytes > 0 ? formatRamGB(hardware.totalRamBytes) : 'غير مقروء في المتصفح'}
             </div>
             <div className="text-xs text-slate-400 tabular-nums">
-              المتاح حالياً: {formatRamGB(hardware.freeRamBytes)} · الحد الأقصى للتطبيق:{' '}
-              <span className="text-slate-200">{formatRamGB(allocatedRamBytes)}</span>
+              {hardware.totalRamBytes > 0 ? (
+                <>
+                  المتاح حالياً: {formatRamGB(hardware.freeRamBytes)} · الحد الأقصى للتطبيق:{' '}
+                  <span className="text-slate-200">{formatRamGB(allocatedRamBytes)}</span>
+                </>
+              ) : (
+                <span>تُقرأ الذاكرة الفعلية داخل نسخة Windows المثبتة</span>
+              )}
             </div>
             <div className="pt-2 border-t border-slate-800/70 space-y-1.5">
               <div className="flex items-center justify-between text-xs">
@@ -767,12 +819,26 @@ export function SettingsView({
 
             <button
               type="button"
-              disabled={checkingDelta || applyingDelta || Boolean(deltaDownload?.active)}
+              disabled={checkingDelta || applyingDelta || oneClickRunning || Boolean(deltaDownload?.active)}
               onClick={() => void handleCheckDelta()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
             >
-              <RefreshCw className={`w-4 h-4 shrink-0 ${checkingDelta ? 'animate-spin' : ''}`} />
-              <span>فحص التحديثات</span>
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${checkingDelta ? 'animate-spin' : ''}`} />
+              <span>فحص التفاصيل</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={checkingDelta || applyingDelta || oneClickRunning || Boolean(deltaDownload?.active)}
+              onClick={() => void handleOneClickPatch()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {oneClickRunning || deltaDownload?.active ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <ArrowDownToLine className="w-4 h-4 shrink-0" />
+              )}
+              <span>تحديث بضغطة واحدة</span>
             </button>
           </div>
         </div>
@@ -785,19 +851,58 @@ export function SettingsView({
           </div>
         )}
 
-        {/* Electron / Native Full-Installer Scope Notice */}
-        <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3.5 flex items-start gap-2.5 text-xs text-slate-300 leading-relaxed">
-          <ShieldAlert className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
-          <div>
-            <strong>نطاق التحديث الجزئي (Delta Update):</strong> ينقل هذا النظام ملفات الكود
-            المتغيرة فقط (<code dir="ltr">src/</code>، <code dir="ltr">electron/</code>،{' '}
-            <code dir="ltr">assets/</code>، <code dir="ltr">scripts/</code>) بعد التحقق من بصمة
-            Git SHA-1 لكل ملف وحفظ نسخة احتياطية للملفات المتغيرة دون المساس بإعداداتك أو مشاريعك
-            أو النماذج. لا يحدّث نواة <strong>Electron</strong> أو مجلد{' '}
-            <code dir="ltr">node_modules</code> المبنية — وفي حال تغيّرها يظهر تحذير لتنزيل المثبت
-            الكامل (<code dir="ltr">.exe</code>).
+        {/* Built-in Zero-Config PUBG-Style Patch Promise */}
+        <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 flex items-start gap-3 text-xs text-slate-300 leading-relaxed">
+          <ShieldAlert className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div>
+              <strong className="text-slate-100">تحديث سلس تلقائي بدون أي إعدادات:</strong> مصدر
+              التحديث مضبوط ومربوط مسبقاً داخل البرنامج. عند الضغط على «تحديث بضغطة واحدة»، يفحص
+              التطبيق التغييرات وينزّل <strong>الملفات الجديدة أو المعدّلة فقط</strong> مثل حزم
+              الألعاب، ثم يعيد التشغيل بسلاسة.
+            </div>
+            <div className="text-slate-400">
+              محمي بالكامل ولا يُمس أبداً: الأدوات المربوطة ومساراتها · نماذج Whisper و Kokoro ·
+              مفاتيح العقول · الإعدادات · المشاريع والأسلوب.
+            </div>
           </div>
         </div>
+
+        {oneClickMessage && (
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{oneClickMessage}</span>
+          </div>
+        )}
+
+        {/* Live Download Progress (visible immediately during one-click update) */}
+        {deltaDownload?.active && (
+          <div className="rounded-lg border border-emerald-500/30 bg-[#0B0F17] p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs text-slate-200 tabular-nums">
+              <span>
+                {deltaDownload.phase === 'verifying'
+                  ? 'جاري التحقق من سلامة الملفات وتطبيق الحزمة...'
+                  : `جاري تنزيل الملف المحدّث: ${deltaDownload.currentFile || ''}`}
+              </span>
+              <span dir="ltr" className="font-mono text-emerald-300">
+                {deltaDownload.completedFiles} / {deltaDownload.totalFiles} ({deltaProgressPercent}%)
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-150"
+                style={{ width: `${Math.max(8, deltaProgressPercent)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {deltaError && !deltaCheck?.hasChanges && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>{deltaError}</span>
+          </div>
+        )}
 
         {/* Update Management Sub-Tabs */}
         <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800/90">
@@ -810,7 +915,7 @@ export function SettingsView({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            التحديث الجزئي (GitHub)
+            التحديث السلس ({deltaCheck?.hasChanges ? `${deltaCheck.items.length} تغييرات` : 'جاهز'})
           </button>
           <button
             type="button"
@@ -839,125 +944,144 @@ export function SettingsView({
           </button>
         </div>
 
-        {/* TAB 1: GitHub Delta Updates */}
+        {/* TAB 1: Smooth Delta Updates (Zero-Config + Optional Advanced Source) */}
         {updateTab === 'delta' && (
           <div className="space-y-4">
-            {/* Repo + Branch + Save */}
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-6 space-y-1.5">
-                <label htmlFor="github-repo-input" className="block text-xs font-medium text-slate-300">
-                  مستودع GitHub (owner/repo)
-                </label>
-                <input
-                  id="github-repo-input"
-                  type="text"
-                  dir="ltr"
-                  value={repoInput}
-                  onChange={(e) => setRepoInput(e.target.value)}
-                  placeholder="mohamedhassaneg096-creator/shadow-"
-                  className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div className="md:col-span-3 space-y-1.5">
-                <label htmlFor="github-branch-input" className="block text-xs font-medium text-slate-300">
-                  الفرع (Branch)
-                </label>
-                <div className="relative">
-                  <GitBranch className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
-                  <input
-                    id="github-branch-input"
-                    type="text"
-                    dir="ltr"
-                    value={branchInput}
-                    onChange={(e) => setBranchInput(e.target.value)}
-                    placeholder="main"
-                    className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] pl-8 pr-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div className="md:col-span-3">
-                <button
-                  type="button"
-                  disabled={savingRepo}
-                  onClick={() => void handleSaveRepo()}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {repoSavedFlag ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span className="text-emerald-300">تم حفظ المستودع</span>
-                    </>
-                  ) : (
-                    <>
-                      <Save className="w-3.5 h-3.5 shrink-0" />
-                      <span>حفظ المستودع</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Optional GitHub Token Toggle */}
+            {/* Optional Collapsible Advanced Source Settings (Hidden by Default) */}
             <div className="rounded-lg border border-slate-800/80 bg-[#0B0F17] px-4 py-3 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowTokenBox((v) => !v)}
-                  className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
-                >
-                  <KeyRound className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                  <span>رمز GitHub الاختياري (للمستودعات الخاصة أو رفع الحد)</span>
-                  {settings.hasGithubToken && (
-                    <span dir="ltr" className="font-mono text-emerald-400">
-                      ({settings.maskedGithubToken})
-                    </span>
-                  )}
-                  {showTokenBox ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
-
-                {tokenSavedFlag && (
-                  <span className="text-xs text-emerald-400 inline-flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" />
-                    <span>تم حفظ الرمز مشفراً</span>
-                  </span>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedSource((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 text-xs font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                <span>إعدادات مصدر التحديث المتقدمة (اختياري — المصدر الرسمي مربوط تلقائياً)</span>
+                {showAdvancedSource ? (
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                 )}
-              </div>
+              </button>
 
-              {showTokenBox && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <input
-                    type="password"
-                    dir="ltr"
-                    value={tokenInput}
-                    onChange={(e) => setTokenInput(e.target.value)}
-                    placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                    className="flex-1 min-w-[220px] rounded-lg border border-slate-700/80 bg-[#111827] px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-blue-500"
-                  />
-                  <button
-                    type="button"
-                    disabled={savingToken || !tokenInput.trim()}
-                    onClick={() => void handleSaveToken()}
-                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                  >
-                    حفظ الرمز مشفراً
-                  </button>
-                  {settings.hasGithubToken && (
-                    <button
-                      type="button"
-                      disabled={savingToken}
-                      onClick={() => void handleClearToken()}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-red-500/40 text-red-300 hover:bg-red-950/30 cursor-pointer whitespace-nowrap"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>مسح</span>
-                    </button>
-                  )}
+              {showAdvancedSource && (
+                <div className="space-y-4 pt-2 border-t border-slate-800/80">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-6 space-y-1.5">
+                      <label htmlFor="github-repo-input" className="block text-xs font-medium text-slate-300">
+                        مستودع التحديث (owner/repo)
+                      </label>
+                      <input
+                        id="github-repo-input"
+                        type="text"
+                        dir="ltr"
+                        value={repoInput}
+                        onChange={(e) => setRepoInput(e.target.value)}
+                        placeholder="mohamedhassaneg096-creator/shadow-"
+                        className="w-full rounded-lg border border-slate-700/80 bg-[#111827] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3 space-y-1.5">
+                      <label htmlFor="github-branch-input" className="block text-xs font-medium text-slate-300">
+                        الفرع (Branch)
+                      </label>
+                      <div className="relative">
+                        <GitBranch className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                        <input
+                          id="github-branch-input"
+                          type="text"
+                          dir="ltr"
+                          value={branchInput}
+                          onChange={(e) => setBranchInput(e.target.value)}
+                          placeholder="main"
+                          className="w-full rounded-lg border border-slate-700/80 bg-[#111827] pl-8 pr-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <button
+                        type="button"
+                        disabled={savingRepo}
+                        onClick={() => void handleSaveRepo()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700/80 bg-[#111827] text-slate-200 hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {repoSavedFlag ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className="text-emerald-300">تم الحفظ</span>
+                          </>
+                        ) : (
+                          <>
+                            <Save className="w-3.5 h-3.5 shrink-0" />
+                            <span>حفظ المصدر</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Optional GitHub Token Toggle */}
+                  <div className="rounded-lg border border-slate-800/80 bg-[#111827] px-4 py-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowTokenBox((v) => !v)}
+                        className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                        <span>رمز GitHub الاختياري (للمستودعات الخاصة فقط)</span>
+                        {settings.hasGithubToken && (
+                          <span dir="ltr" className="font-mono text-emerald-400">
+                            ({settings.maskedGithubToken})
+                          </span>
+                        )}
+                        {showTokenBox ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      {tokenSavedFlag && (
+                        <span className="text-xs text-emerald-400 inline-flex items-center gap-1">
+                          <Check className="w-3.5 h-3.5" />
+                          <span>تم حفظ الرمز مشفراً</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {showTokenBox && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="password"
+                          dir="ltr"
+                          value={tokenInput}
+                          onChange={(e) => setTokenInput(e.target.value)}
+                          placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                          className="flex-1 min-w-[220px] rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingToken || !tokenInput.trim()}
+                          onClick={() => void handleSaveToken()}
+                          className="px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          حفظ الرمز مشفراً
+                        </button>
+                        {settings.hasGithubToken && (
+                          <button
+                            type="button"
+                            disabled={savingToken}
+                            onClick={() => void handleClearToken()}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-red-500/40 text-red-300 hover:bg-red-950/30 cursor-pointer whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>مسح</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

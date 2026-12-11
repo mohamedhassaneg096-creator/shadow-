@@ -29,6 +29,8 @@ import type {
 } from '../types/electron';
 
 interface BrainsViewProps {
+  isDesktop?: boolean;
+  previewNotice?: string | null;
   brains: BrainsSnapshot;
   onSaveProfile: (input: BrainProfileInput) => Promise<BrainsSnapshot>;
   onDeleteProfile: (id: string) => Promise<BrainsSnapshot>;
@@ -72,6 +74,8 @@ const PROVIDER_META: Record<
 const PROVIDER_ORDER: BrainProvider[] = ['openrouter', 'freellmapi', 'gemini', 'openai_compatible'];
 
 export function BrainsView({
+  isDesktop = true,
+  previewNotice = null,
   brains,
   onSaveProfile,
   onDeleteProfile,
@@ -225,6 +229,19 @@ export function BrainsView({
           <span>ربط API مجاني</span>
         </button>
       </div>
+
+      {!isDesktop && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div>
+              معاينة المتصفح — حفظ المفاتيح مشفرة على الجهاز، اختبار النماذج الفعلي، وتشغيل خادم
+              MCP على 127.0.0.1 تعمل داخل نسخة Windows المثبتة فقط.
+            </div>
+            {previewNotice && <div className="text-amber-300 font-medium">{previewNotice}</div>}
+          </div>
+        </div>
+      )}
 
       {/* Role Assignment: Planner & Reviewer */}
       <section className="rounded-xl border border-slate-800/90 bg-[#111827] p-6 space-y-4">
@@ -739,9 +756,11 @@ export function BrainsView({
           <div className="space-y-1 min-w-0">
             <div className="text-xs text-slate-400">رمز التحقق (Bearer Token)</div>
             <div dir="ltr" className="font-mono text-xs text-slate-200 break-all">
-              {showToken
-                ? brains.mcp.token
-                : `${brains.mcp.token.slice(0, 6)}••••••••••••••••••••••••${brains.mcp.token.slice(-4)}`}
+              {!brains.mcp.token
+                ? 'يتوفر رمز التحقق داخل نسخة Windows المثبتة فقط'
+                : showToken
+                  ? brains.mcp.token
+                  : `${brains.mcp.token.slice(0, 6)}••••••••••••••••••••••••${brains.mcp.token.slice(-4)}`}
             </div>
           </div>
 

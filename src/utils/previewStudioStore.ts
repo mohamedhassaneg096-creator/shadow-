@@ -228,3 +228,330 @@ export function copyPreviewStylePrompt(
   void navigator.clipboard?.writeText(text);
   return true;
 }
+
+// --- Browser Preview Store for Tools, Settings & Brains (No Fake Results) ---
+
+import type {
+  AgentId,
+  AppSettings,
+  AppStateSnapshot,
+  BrainProfileInput,
+  BrainProfilePublic,
+  BrainRoleSelection,
+  ToolId,
+  ToolRecord,
+  ToolsStoreData,
+} from '../types/electron';
+
+const SETTINGS_STORAGE_KEY = 'videostudio_browser_preview_settings_v1';
+const BRAINS_STORAGE_KEY = 'videostudio_browser_preview_brains_v1';
+
+const PREVIEW_TOOL_DEFS: Record<ToolId, { name: string; purpose: string }> = {
+  nodejs: {
+    name: 'Node.js',
+    purpose: 'بيئة تشغيل JavaScript اللازمة لتشغيل الأدوات البرمجية وحزمة HyperFrames',
+  },
+  ffmpeg: {
+    name: 'FFmpeg',
+    purpose: 'المحرك الأساسي لمعالجة الفيديو والصوت والقص والدمج والترميز',
+  },
+  ffprobe: {
+    name: 'FFprobe',
+    purpose: 'أداة تحليل وقراءة خصائص ملفات الفيديو والصوت والدقة ومعدل الإطارات',
+  },
+  python: {
+    name: 'Python',
+    purpose: 'بيئة تشغيل لغة بايثون اللازمة لأدوات التفريغ الصوتي والمونتاج والرسوم',
+  },
+  hyperframes: {
+    name: 'HyperFrames',
+    purpose: 'محرك بناء المشاهد البرمجية وتصيير اللقطات التفاعلية',
+  },
+  whisperx: {
+    name: 'WhisperX',
+    purpose: 'أداة التفريغ الصوتي المتقدمة مع محاذاة التوقيت بدقة على مستوى الكلمة',
+  },
+  faster_whisper: {
+    name: 'faster-whisper',
+    purpose: 'محرك تفريغ صوتي سريع وعالي الكفاءة يعتمد على CTranslate2',
+  },
+  auto_editor: {
+    name: 'Auto-Editor',
+    purpose: 'أداة قص فترات الصمت تلقائياً وتنظيف الإيقاع الزمني للفيديو',
+  },
+  manim: {
+    name: 'Manim',
+    purpose: 'مكتبة إنشاء الرسوم المتحركة والشروحات الرياضية والهندسية',
+  },
+  whisper_models: {
+    name: 'نماذج Whisper المحملة',
+    purpose: 'نماذج الذكاء الصوتي المخزنة محلياً للتفريغ النصي بدون اتصال بالإنترنت',
+  },
+};
+
+const PREVIEW_ORDERED_TOOL_IDS: ToolId[] = [
+  'nodejs',
+  'ffmpeg',
+  'ffprobe',
+  'python',
+  'hyperframes',
+  'whisperx',
+  'faster_whisper',
+  'auto_editor',
+  'manim',
+  'whisper_models',
+];
+
+export function createPreviewToolsData(): ToolsStoreData {
+  const tools = {} as Record<ToolId, ToolRecord>;
+  for (const id of PREVIEW_ORDERED_TOOL_IDS) {
+    tools[id] = {
+      id,
+      name: PREVIEW_TOOL_DEFS[id].name,
+      purpose: PREVIEW_TOOL_DEFS[id].purpose,
+      status: 'missing',
+      path: null,
+      version: null,
+      error: null,
+      checkedAt: null,
+      source: 'auto',
+    };
+  }
+  return {
+    version: 1,
+    lastFullScanAt: null,
+    tools,
+  };
+}
+
+const DEFAULT_PREVIEW_SETTINGS: AppSettings = {
+  performanceMode: 'balanced',
+  cpuThreads: 1,
+  ramLimitPercent: 65,
+  gpuLimitPercent: 80,
+  parallelJobs: 1,
+  useGpu: false,
+  selectedWhisperModel: null,
+  startWithWindows: false,
+  githubRepo: 'mohamedhassaneg096-creator/shadow-',
+  githubBranch: 'main',
+};
+
+export function loadPreviewSettings(): AppSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      return { ...DEFAULT_PREVIEW_SETTINGS, ...parsed };
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return { ...DEFAULT_PREVIEW_SETTINGS };
+}
+
+export function savePreviewSettings(
+  current: AppSettings,
+  partial: Partial<AppSettings>
+): AppSettings {
+  const next = { ...current, ...partial };
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage write error
+  }
+  return next;
+}
+
+export function createPreviewAppSnapshot(): AppStateSnapshot {
+  return {
+    toolsData: createPreviewToolsData(),
+    hardware: {
+      cpuModel: 'يتطلب نسخة Windows المثبتة لقراءة المعالج الفعلي',
+      physicalCores: null,
+      logicalCores: 1,
+      totalRamBytes: 0,
+      freeRamBytes: 0,
+      gpus: [],
+      platform: 'browser',
+      osRelease: 'معاينة المتصفح',
+      arch: '-',
+    },
+    settings: loadPreviewSettings(),
+    scanProgress: {
+      inProgress: false,
+      currentToolId: null,
+      currentToolName: null,
+      completed: 0,
+      total: 0,
+    },
+    appVersion: '1.3.0',
+    recommendedModelId: null,
+    userDataPath: 'تخزين معاينة المتصفح (localStorage)',
+  };
+}
+
+const PREVIEW_AGENTS = [
+  { id: 'manus' as const, name: 'Manus' },
+  { id: 'claude_code' as const, name: 'Claude Code' },
+  { id: 'codex' as const, name: 'Codex' },
+  { id: 'opencode' as const, name: 'OpenCode' },
+  { id: 'other' as const, name: 'وكيل آخر' },
+];
+
+export function loadPreviewBrains(): BrainsSnapshot {
+  let profiles: BrainProfilePublic[] = [];
+  let roles: BrainRoleSelection = { planner: null, reviewer: null };
+  try {
+    const raw = window.localStorage.getItem(BRAINS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        profiles?: BrainProfilePublic[];
+        roles?: BrainRoleSelection;
+      };
+      if (Array.isArray(parsed.profiles)) profiles = parsed.profiles;
+      if (parsed.roles) roles = parsed.roles;
+    }
+  } catch {
+    // fallback empty
+  }
+
+  return {
+    profiles,
+    roles,
+    mcp: {
+      running: false,
+      host: '127.0.0.1',
+      port: 47832,
+      token: '',
+      error: 'خادم MCP المحلي يعمل داخل نسخة Windows المثبتة فقط',
+      agents: PREVIEW_AGENTS.map((a) => ({
+        id: a.id,
+        name: a.name,
+        connected: false,
+        supportsVision: false,
+        lastSeenAt: null,
+        lastMethod: null,
+        clientName: null,
+        callCount: 0,
+      })),
+    },
+  };
+}
+
+function persistPreviewBrains(snap: BrainsSnapshot): BrainsSnapshot {
+  try {
+    window.localStorage.setItem(
+      BRAINS_STORAGE_KEY,
+      JSON.stringify({ profiles: snap.profiles, roles: snap.roles })
+    );
+  } catch {
+    // ignore
+  }
+  return snap;
+}
+
+export function savePreviewBrainProfile(
+  current: BrainsSnapshot,
+  input: BrainProfileInput
+): BrainsSnapshot {
+  if (input.apiKey && input.apiKey.trim().length > 0) {
+    throw new Error(
+      'تشفير وحفظ مفاتيح الـ API بأمان يتم داخل برنامج سطح المكتب المثبت على Windows فقط (لا تُخزَّن المفاتيح في المتصفح).'
+    );
+  }
+  const nowId = input.id || `brain_${Math.random().toString(36).slice(2, 10)}`;
+  const profile: BrainProfilePublic = {
+    id: nowId,
+    name: input.name?.trim() || 'اتصال معاينة',
+    provider: input.provider,
+    baseUrl: input.baseUrl?.trim() || 'https://api.freellmapi.com/v1',
+    model: input.model?.trim() || '',
+    hasKey: false,
+    maskedKey: null,
+    testResult: null,
+  };
+  const existingIdx = current.profiles.findIndex((p) => p.id === nowId);
+  const profiles = [...current.profiles];
+  if (existingIdx >= 0) {
+    profiles[existingIdx] = profile;
+  } else {
+    profiles.push(profile);
+  }
+  return persistPreviewBrains({ ...current, profiles });
+}
+
+export function deletePreviewBrainProfile(
+  current: BrainsSnapshot,
+  id: string
+): BrainsSnapshot {
+  const profiles = current.profiles.filter((p) => p.id !== id);
+  const roles: BrainRoleSelection = {
+    planner: current.roles.planner === `api:${id}` ? null : current.roles.planner,
+    reviewer: current.roles.reviewer === `api:${id}` ? null : current.roles.reviewer,
+  };
+  return persistPreviewBrains({ ...current, profiles, roles });
+}
+
+export function testPreviewBrainProfile(
+  current: BrainsSnapshot,
+  id: string
+): BrainsSnapshot {
+  const profiles = current.profiles.map((p) =>
+    p.id === id
+      ? {
+          ...p,
+          testResult: {
+            testedAt: new Date().toISOString(),
+            ok: false,
+            error:
+              'الاختبار الفعلي للاتصال ورؤية الصور والفيديو يعمل داخل نسخة سطح المكتب المثبتة على Windows فقط.',
+            testedModel: null,
+            canSeeImages: false,
+            imageNote: null,
+            canSeeVideo: false,
+            videoNote: null,
+            latencyMs: 0,
+          },
+        }
+      : p
+  );
+  return persistPreviewBrains({ ...current, profiles });
+}
+
+export function setPreviewBrainRoles(
+  current: BrainsSnapshot,
+  roles: BrainRoleSelection
+): { ok: boolean; error?: string; snapshot: BrainsSnapshot } {
+  if (roles.reviewer) {
+    return {
+      ok: false,
+      error:
+        'تعيين عقل المراجعة يتطلب نموذجاً اجتاز اختبار رؤية الصور الفعلي داخل نسخة Windows المثبتة.',
+      snapshot: current,
+    };
+  }
+  const next = persistPreviewBrains({ ...current, roles });
+  return { ok: true, snapshot: next };
+}
+
+export function copyPreviewAgentSetup(agentId: AgentId): boolean {
+  const snippet = JSON.stringify(
+    {
+      mcpServers: {
+        videostudio: {
+          url: 'http://127.0.0.1:47832/mcp',
+          agentHint: agentId,
+          headers: {
+            Authorization: 'Bearer <انسخ الرمز من نسخة VideoStudio المثبتة على Windows>',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+  void navigator.clipboard?.writeText(snippet);
+  return true;
+}
+

@@ -25,6 +25,8 @@ import type {
 } from '../types/electron';
 
 interface ToolsViewProps {
+  isDesktop?: boolean;
+  previewNotice?: string | null;
   toolsData: ToolsStoreData;
   scanProgress: ScanProgressEvent;
   installProgress: InstallProgressEvent | null;
@@ -72,7 +74,13 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
 
-function StatusLabel({ status }: { status: ToolStatus }) {
+function StatusLabel({
+  status,
+  isDesktop = true,
+}: {
+  status: ToolStatus;
+  isDesktop?: boolean;
+}) {
   if (status === 'working') {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 whitespace-nowrap shrink-0">
@@ -92,7 +100,7 @@ function StatusLabel({ status }: { status: ToolStatus }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
       <MinusCircle className="w-4 h-4 shrink-0" />
-      <span>ناقصة</span>
+      <span>{isDesktop ? 'ناقصة' : 'غير مفحوص (معاينة)'}</span>
     </span>
   );
 }
@@ -138,6 +146,8 @@ function modelSourceLabel(source: string, category?: string): string {
 }
 
 export function ToolsView({
+  isDesktop = true,
+  previewNotice = null,
   toolsData,
   scanProgress,
   installProgress,
@@ -224,7 +234,9 @@ export function ToolsView({
             <span aria-hidden="true">·</span>
             <span>{counts.broken} موجودة ولا تعمل</span>
             <span aria-hidden="true">·</span>
-            <span>{counts.missing} ناقصة</span>
+            <span>
+              {counts.missing} {isDesktop ? 'ناقصة' : 'غير مفحوصة'}
+            </span>
             {toolsData.lastFullScanAt && (
               <>
                 <span aria-hidden="true">·</span>
@@ -288,6 +300,19 @@ export function ToolsView({
           </button>
         </div>
       </div>
+
+      {!isDesktop && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div>
+              أنت تعرض واجهة المعاينة عبر المتصفح — فحص الأدوات المثبتة على جهازك وتثبيتها وتحديد
+              المسارات تعمل داخل نسخة Windows المثبتة فقط (لا يتم عرض أي نتائج فحص وهمية).
+            </div>
+            {previewNotice && <div className="text-amber-300 font-medium">{previewNotice}</div>}
+          </div>
+        </div>
+      )}
 
       {/* Active Background Scan Progress */}
       {scanProgress.inProgress && (
@@ -481,7 +506,7 @@ export function ToolsView({
                       <h2 className="text-base font-semibold text-slate-100">
                         {tool.name}
                       </h2>
-                      <StatusLabel status={tool.status} />
+                      <StatusLabel status={tool.status} isDesktop={isDesktop} />
                       <span className="text-slate-600" aria-hidden="true">
                         ·
                       </span>

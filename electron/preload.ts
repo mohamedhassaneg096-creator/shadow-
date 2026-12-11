@@ -14,6 +14,7 @@ import type {
   InstallProgressEvent,
   McpServerState,
   OfflineUpdateInspectResult,
+  OneClickUpdateResult,
   ReferenceStyleSpec,
   ReferenceVideoAnalysis,
   ScanProgressEvent,
@@ -205,6 +206,8 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.invoke('updates:save-token', token) as Promise<AppSettings>,
   checkDeltaUpdate: (githubRepo: string, branch?: string) =>
     ipcRenderer.invoke('updates:delta-check', githubRepo, branch) as Promise<DeltaCheckResult>,
+  runOneClickPatchUpdate: () =>
+    ipcRenderer.invoke('updates:one-click-patch') as Promise<OneClickUpdateResult>,
   stageAndApplyDeltaUpdate: (
     githubRepo: string,
     branch: string,
