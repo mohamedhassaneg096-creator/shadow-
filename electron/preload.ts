@@ -7,10 +7,15 @@ import type {
   BrainRoleSelection,
   BrainsSnapshot,
   BrainTestResult,
+  DeltaBackupRecord,
+  DeltaCheckResult,
+  DeltaDownloadProgress,
   ElectronAPI,
   InstallProgressEvent,
   McpServerState,
+  OfflineUpdateInspectResult,
   ScanProgressEvent,
+  StartupVersionNotice,
   ToolId,
   ToolRecord,
   ToolsStoreData,
@@ -130,6 +135,52 @@ const electronAPI: ElectronAPI = {
       ipcRenderer.removeListener('updates:download-progress', listener);
     };
   },
+
+  // Delta Updates & Version Management
+  saveGithubToken: (token: string) =>
+    ipcRenderer.invoke('updates:save-token', token) as Promise<AppSettings>,
+  checkDeltaUpdate: (githubRepo: string, branch?: string) =>
+    ipcRenderer.invoke('updates:delta-check', githubRepo, branch) as Promise<DeltaCheckResult>,
+  stageAndApplyDeltaUpdate: (
+    githubRepo: string,
+    branch: string,
+    checkResult: DeltaCheckResult
+  ) =>
+    ipcRenderer.invoke('updates:delta-apply', githubRepo, branch, checkResult) as Promise<{
+      ok: boolean;
+      error?: string;
+    }>,
+  onDeltaDownloadProgress: (callback: (progress: DeltaDownloadProgress) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: DeltaDownloadProgress) => {
+      callback(payload);
+    };
+    ipcRenderer.on('updates:delta-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('updates:delta-progress', listener);
+    };
+  },
+  getStartupVersionNotice: () =>
+    ipcRenderer.invoke('updates:get-startup-notice') as Promise<StartupVersionNotice | null>,
+  onStartupVersionNotice: (callback: (notice: StartupVersionNotice) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: StartupVersionNotice) => {
+      callback(payload);
+    };
+    ipcRenderer.on('updates:startup-notice', listener);
+    return () => {
+      ipcRenderer.removeListener('updates:startup-notice', listener);
+    };
+  },
+  listDeltaBackups: () =>
+    ipcRenderer.invoke('updates:list-backups') as Promise<DeltaBackupRecord[]>,
+  rollbackToBackup: (backupId: string) =>
+    ipcRenderer.invoke('updates:rollback', backupId) as Promise<{ ok: boolean; error?: string }>,
+  pickOfflineUpdateSource: (mode: 'zip' | 'folder') =>
+    ipcRenderer.invoke('updates:pick-offline', mode) as Promise<OfflineUpdateInspectResult | null>,
+  applyOfflineStagedUpdate: (stagingId: string) =>
+    ipcRenderer.invoke('updates:apply-offline', stagingId) as Promise<{
+      ok: boolean;
+      error?: string;
+    }>,
 
   // Deterministic Ordered Tool Install & Live Execution Log
   installAndVerifyTool: (toolId: ToolId) =>

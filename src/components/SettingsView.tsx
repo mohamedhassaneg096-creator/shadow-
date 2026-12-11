@@ -1,24 +1,41 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowDownToLine,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   ExternalLink,
+  FileArchive,
+  FolderOpen,
   Gauge,
+  GitBranch,
   HardDrive,
+  History,
+  KeyRound,
   Loader2,
   MonitorCog,
   Power,
   RefreshCw,
+  RotateCcw,
   Save,
+  ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import type {
   AppSettings,
+  DeltaBackupRecord,
+  DeltaCheckResult,
+  DeltaDiffItem,
+  DeltaDownloadProgress,
   DetectedWhisperModel,
   HardwareInfo,
+  OfflineUpdateInspectResult,
   PerformanceMode,
+  StartupVersionNotice,
   UpdateCheckResult,
   UpdateDownloadProgress,
 } from '../types/electron';
@@ -31,12 +48,30 @@ interface SettingsViewProps {
   recommendedModelId: string | null;
   updateCheck: UpdateCheckResult | null;
   updateDownload: UpdateDownloadProgress | null;
+  deltaCheck: DeltaCheckResult | null;
+  deltaDownload: DeltaDownloadProgress | null;
+  deltaBackups: DeltaBackupRecord[];
+  offlineInspect: OfflineUpdateInspectResult | null;
+  startupNotice: StartupVersionNotice | null;
   onSaveSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  onSaveGithubToken: (token: string) => Promise<void>;
   onCheckUpdates: (githubRepo: string) => Promise<void>;
   onDownloadUpdate: (downloadUrl: string, assetName: string) => Promise<void>;
   onInstallUpdate: (filePath: string) => Promise<void>;
   onOpenReleasePage: (releaseUrl: string) => Promise<void>;
+  onCheckDeltaUpdates: (githubRepo: string, branch: string) => Promise<void>;
+  onApplyDeltaUpdate: (
+    githubRepo: string,
+    branch: string,
+    checkResult: DeltaCheckResult
+  ) => Promise<void>;
+  onRefreshBackups: () => Promise<void>;
+  onRollbackToBackup: (backupId: string) => Promise<void>;
+  onPickOfflineSource: (mode: 'zip' | 'folder') => Promise<void>;
+  onApplyOfflineUpdate: (stagingId: string) => Promise<void>;
 }
+
+type UpdateTab = 'delta' | 'backups' | 'offline';
 
 const PERFORMANCE_MODES: Array<{
   id: PerformanceMode;
@@ -100,8 +135,14 @@ function formatRamGB(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
-function formatBytesMB(bytes: number): string {
-  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+function formatBytesHuman(bytes: number): string {
+  if (bytes >= 1024 ** 2) {
+    return `${(bytes / 1024 ** 2).toFixed(2)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${bytes} B`;
 }
 
 function formatVram(vramMB: number | null): string {
@@ -112,6 +153,20 @@ function formatVram(vramMB: number | null): string {
   return `${vramMB} MB`;
 }
 
+function diffActionLabel(action: DeltaDiffItem['action']): { text: string; cls: string } {
+  if (action === 'added') return { text: 'جديد', cls: 'text-emerald-400' };
+  if (action === 'modified') return { text: 'معدّل', cls: 'text-blue-400' };
+  return { text: 'محذوف', cls: 'text-amber-400' };
+}
+
+function backupSourceLabel(source: DeltaBackupRecord['source']): string {
+  if (source === 'github') return 'تحديث GitHub الجزئي';
+  if (source === 'zip') return 'تحديث من ملف ZIP';
+  if (source === 'folder') return 'تحديث من مجلد';
+  if (source === 'auto_rollback') return 'تراجع تلقائي';
+  return 'تراجع يدوي';
+}
+
 export function SettingsView({
   hardware,
   settings,
@@ -120,22 +175,58 @@ export function SettingsView({
   recommendedModelId,
   updateCheck,
   updateDownload,
+  deltaCheck,
+  deltaDownload,
+  deltaBackups,
+  offlineInspect,
+  startupNotice,
   onSaveSettings,
+  onSaveGithubToken,
   onCheckUpdates,
   onDownloadUpdate,
   onInstallUpdate,
   onOpenReleasePage,
+  onCheckDeltaUpdates,
+  onApplyDeltaUpdate,
+  onRefreshBackups,
+  onRollbackToBackup,
+  onPickOfflineSource,
+  onApplyOfflineUpdate,
 }: SettingsViewProps) {
   const [savedFlag, setSavedFlag] = useState(false);
-  const [repoInput, setRepoInput] = useState(settings.githubRepo || '');
+  const [updateTab, setUpdateTab] = useState<UpdateTab>('delta');
+  const [repoInput, setRepoInput] = useState(
+    settings.githubRepo || 'mohamedhassaneg096-creator/shadow-'
+  );
+  const [branchInput, setBranchInput] = useState(settings.githubBranch || 'main');
   const [repoSavedFlag, setRepoSavedFlag] = useState(false);
   const [savingRepo, setSavingRepo] = useState(false);
+
+  const [showTokenBox, setShowTokenBox] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
+  const [savingToken, setSavingToken] = useState(false);
+  const [tokenSavedFlag, setTokenSavedFlag] = useState(false);
+
+  const [checkingDelta, setCheckingDelta] = useState(false);
+  const [applyingDelta, setApplyingDelta] = useState(false);
+  const [showFilesList, setShowFilesList] = useState(false);
+  const [deltaError, setDeltaError] = useState<string | null>(null);
+
+  const [showFullInstallerBox, setShowFullInstallerBox] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
 
+  const [pickingOffline, setPickingOffline] = useState(false);
+  const [applyingOffline, setApplyingOffline] = useState(false);
+  const [offlineError, setOfflineError] = useState<string | null>(null);
+
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [rollbackError, setRollbackError] = useState<string | null>(null);
+
   useEffect(() => {
-    setRepoInput(settings.githubRepo || '');
-  }, [settings.githubRepo]);
+    if (settings.githubRepo) setRepoInput(settings.githubRepo);
+    if (settings.githubBranch) setBranchInput(settings.githubBranch);
+  }, [settings.githubRepo, settings.githubBranch]);
 
   const whisperModels = models.filter((m) => m.category !== 'tts');
   const ttsModelsCount = models.filter((m) => m.category === 'tts').length;
@@ -160,15 +251,96 @@ export function SettingsView({
   };
 
   const handleSaveRepo = async () => {
-    const cleaned = repoInput.trim();
+    const cleanedRepo = repoInput.trim();
+    const cleanedBranch = branchInput.trim() || 'main';
     setSavingRepo(true);
     try {
-      await onSaveSettings({ githubRepo: cleaned });
-      setRepoInput(cleaned);
+      await onSaveSettings({ githubRepo: cleanedRepo, githubBranch: cleanedBranch });
+      setRepoInput(cleanedRepo);
+      setBranchInput(cleanedBranch);
       setRepoSavedFlag(true);
       window.setTimeout(() => setRepoSavedFlag(false), 2200);
     } finally {
       setSavingRepo(false);
+    }
+  };
+
+  const handleSaveToken = async () => {
+    setSavingToken(true);
+    try {
+      await onSaveGithubToken(tokenInput);
+      setTokenInput('');
+      setTokenSavedFlag(true);
+      window.setTimeout(() => setTokenSavedFlag(false), 2200);
+    } finally {
+      setSavingToken(false);
+    }
+  };
+
+  const handleClearToken = async () => {
+    setSavingToken(true);
+    try {
+      await onSaveGithubToken('');
+      setTokenInput('');
+    } finally {
+      setSavingToken(false);
+    }
+  };
+
+  const handleCheckDelta = async () => {
+    setDeltaError(null);
+    setCheckingDelta(true);
+    try {
+      await onCheckDeltaUpdates(repoInput.trim(), branchInput.trim() || 'main');
+    } finally {
+      setCheckingDelta(false);
+    }
+  };
+
+  const handleApplyDelta = async () => {
+    if (!deltaCheck) return;
+    setDeltaError(null);
+    setApplyingDelta(true);
+    try {
+      await onApplyDeltaUpdate(repoInput.trim(), branchInput.trim() || 'main', deltaCheck);
+    } catch (err) {
+      setDeltaError(err instanceof Error ? err.message : 'تعذر تطبيق التحديث الجزئي');
+      setApplyingDelta(false);
+    }
+  };
+
+  const handlePickOffline = async (mode: 'zip' | 'folder') => {
+    setOfflineError(null);
+    setPickingOffline(true);
+    try {
+      await onPickOfflineSource(mode);
+    } catch (err) {
+      setOfflineError(err instanceof Error ? err.message : 'تعذر فحص مصدر التحديث');
+    } finally {
+      setPickingOffline(false);
+    }
+  };
+
+  const handleApplyOffline = async () => {
+    if (!offlineInspect?.stagingId) return;
+    setOfflineError(null);
+    setApplyingOffline(true);
+    try {
+      await onApplyOfflineUpdate(offlineInspect.stagingId);
+    } catch (err) {
+      setOfflineError(err instanceof Error ? err.message : 'تعذر تطبيق التحديث');
+      setApplyingOffline(false);
+    }
+  };
+
+  const handleRollback = async (backupId: string) => {
+    setRollbackError(null);
+    setRollingBackId(backupId);
+    try {
+      await onRollbackToBackup(backupId);
+    } catch (err) {
+      setRollbackError(err instanceof Error ? err.message : 'تعذر بدء التراجع للنسخة المحددة');
+      setRollingBackId(null);
     }
   };
 
@@ -184,7 +356,7 @@ export function SettingsView({
     });
   };
 
-  const handleCheckUpdates = async () => {
+  const handleCheckFullUpdates = async () => {
     setInstallError(null);
     setCheckingUpdates(true);
     try {
@@ -194,7 +366,7 @@ export function SettingsView({
     }
   };
 
-  const handleInstall = async () => {
+  const handleInstallFullExe = async () => {
     if (!updateDownload?.filePath) return;
     setInstallError(null);
     try {
@@ -204,6 +376,11 @@ export function SettingsView({
     }
   };
 
+  const deltaProgressPercent =
+    deltaDownload && deltaDownload.totalFiles > 0
+      ? Math.round((deltaDownload.completedFiles / deltaDownload.totalFiles) * 100)
+      : 0;
+
   return (
     <div className="space-y-8">
       {/* Header */}
@@ -211,8 +388,8 @@ export function SettingsView({
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold text-slate-100">إعدادات الأداء والنظام</h1>
           <p className="text-sm text-slate-400">
-            مواصفات هذا الجهاز، التحكم في نسبة استهلاك المعالج والرامات وكرت الشاشة، وتحديثات
-            البرنامج
+            مواصفات هذا الجهاز، التحكم في نسبة استهلاك المعالج والرامات وكرت الشاشة، والتحديثات
+            الجزئية وإدارة الإصدار
           </p>
         </div>
 
@@ -544,233 +721,669 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* GitHub Updates Section */}
+      {/* Updates & Version Management (Delta + Backups + Offline) */}
       <section className="rounded-xl border border-slate-800/90 bg-[#111827] p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-slate-100">
-              التحديثات عبر GitHub
+              التحديثات وإدارة الإصدار
             </h2>
-            <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
               <span>الإصدار المثبت حالياً:</span>
-              <span dir="ltr" className="font-mono text-slate-200">
+              <span dir="ltr" className="font-mono text-slate-200 font-semibold">
                 v{appVersion}
               </span>
-              {updateCheck && !updateCheck.error && updateCheck.latestVersion && (
+              {startupNotice?.hasNewVersion && startupNotice.remoteVersion && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>أحدث إصدار على GitHub:</span>
-                  <span dir="ltr" className="font-mono text-slate-200">
-                    v{updateCheck.latestVersion}
+                  <span className="text-blue-400 font-medium">
+                    يتوفر إصدار أحدث عند الفحص السريع: v{startupNotice.remoteVersion}
+                  </span>
+                </>
+              )}
+              {startupNotice?.commitSha && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span dir="ltr" className="font-mono text-slate-500">
+                    {startupNotice.commitSha.slice(0, 7)}
                   </span>
                 </>
               )}
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {deltaBackups.length > 0 && (
+              <button
+                type="button"
+                disabled={rollingBackId !== null}
+                onClick={() => void handleRollback(deltaBackups[0].id)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-amber-500/40 bg-amber-950/20 text-amber-200 hover:bg-amber-950/40 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>التراجع للإصدار السابق</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={checkingDelta || applyingDelta || Boolean(deltaDownload?.active)}
+              onClick={() => void handleCheckDelta()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-4 h-4 shrink-0 ${checkingDelta ? 'animate-spin' : ''}`} />
+              <span>فحص التحديثات</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Auto-rollback startup banner if triggered */}
+        {startupNotice?.autoRolledBackMessage && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3.5 flex items-start gap-2.5 text-xs text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>{startupNotice.autoRolledBackMessage}</span>
+          </div>
+        )}
+
+        {/* Electron / Native Full-Installer Scope Notice */}
+        <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3.5 flex items-start gap-2.5 text-xs text-slate-300 leading-relaxed">
+          <ShieldAlert className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+          <div>
+            <strong>نطاق التحديث الجزئي (Delta Update):</strong> ينقل هذا النظام ملفات الكود
+            المتغيرة فقط (<code dir="ltr">src/</code>، <code dir="ltr">electron/</code>،{' '}
+            <code dir="ltr">assets/</code>، <code dir="ltr">scripts/</code>) بعد التحقق من بصمة
+            Git SHA-1 لكل ملف وحفظ نسخة احتياطية للملفات المتغيرة دون المساس بإعداداتك أو مشاريعك
+            أو النماذج. لا يحدّث نواة <strong>Electron</strong> أو مجلد{' '}
+            <code dir="ltr">node_modules</code> المبنية — وفي حال تغيّرها يظهر تحذير لتنزيل المثبت
+            الكامل (<code dir="ltr">.exe</code>).
+          </div>
+        </div>
+
+        {/* Update Management Sub-Tabs */}
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800/90">
           <button
             type="button"
-            disabled={checkingUpdates || Boolean(updateDownload?.downloading)}
-            onClick={() => void handleCheckUpdates()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => setUpdateTab('delta')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              updateTab === 'delta'
+                ? 'bg-slate-800 text-slate-100'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
           >
-            <RefreshCw
-              className={`w-4 h-4 shrink-0 ${checkingUpdates ? 'animate-spin' : ''}`}
-            />
-            <span>فحص التحديثات</span>
+            التحديث الجزئي (GitHub)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setUpdateTab('backups');
+              void onRefreshBackups();
+            }}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              updateTab === 'backups'
+                ? 'bg-slate-800 text-slate-100'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            النسخ الاحتياطية والتراجع ({deltaBackups.length}/5)
+          </button>
+          <button
+            type="button"
+            onClick={() => setUpdateTab('offline')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              updateTab === 'offline'
+                ? 'bg-slate-800 text-slate-100'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            تحديث من ملف (Zip / مجلد)
           </button>
         </div>
 
-        {/* Repository Input + Save Button */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-          <div className="space-y-1.5">
-            <label htmlFor="github-repo-input" className="block text-xs font-medium text-slate-300">
-              مستودع GitHub (بصيغة owner/repo)
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                id="github-repo-input"
-                type="text"
-                dir="ltr"
-                value={repoInput}
-                onChange={(e) => setRepoInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSaveRepo();
-                  }
-                }}
-                placeholder="username/VideoStudio"
-                className="flex-1 min-w-0 rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
-              />
-              <button
-                type="button"
-                disabled={savingRepo}
-                onClick={() => void handleSaveRepo()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {repoSavedFlag ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span className="text-emerald-300">تم الحفظ</span>
-                  </>
-                ) : (
-                  <>
-                    <Save className="w-3.5 h-3.5 shrink-0" />
-                    <span>حفظ المستودع</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            احفظ رابط المستودع أولاً ثم اضغط «فحص التحديثات» لجلب آخر إصدار (GitHub Releases) وملف
-            المثبت <code dir="ltr">.exe</code> الرسمي وتنزيله مباشرة.
-          </p>
-        </div>
-
-        {/* Real Check Results */}
-        {updateCheck && (
-          <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
-            {updateCheck.error ? (
-              <div className="flex items-start gap-2.5 text-xs text-amber-300">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>{updateCheck.error}</span>
+        {/* TAB 1: GitHub Delta Updates */}
+        {updateTab === 'delta' && (
+          <div className="space-y-4">
+            {/* Repo + Branch + Save */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-6 space-y-1.5">
+                <label htmlFor="github-repo-input" className="block text-xs font-medium text-slate-300">
+                  مستودع GitHub (owner/repo)
+                </label>
+                <input
+                  id="github-repo-input"
+                  type="text"
+                  dir="ltr"
+                  value={repoInput}
+                  onChange={(e) => setRepoInput(e.target.value)}
+                  placeholder="mohamedhassaneg096-creator/shadow-"
+                  className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+                />
               </div>
-            ) : !updateCheck.hasUpdate ? (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-sm text-emerald-400 font-medium">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>أنت تستخدم أحدث إصدار متاح (v{updateCheck.currentVersion})</span>
+
+              <div className="md:col-span-3 space-y-1.5">
+                <label htmlFor="github-branch-input" className="block text-xs font-medium text-slate-300">
+                  الفرع (Branch)
+                </label>
+                <div className="relative">
+                  <GitBranch className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                  <input
+                    id="github-branch-input"
+                    type="text"
+                    dir="ltr"
+                    value={branchInput}
+                    onChange={(e) => setBranchInput(e.target.value)}
+                    placeholder="main"
+                    className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] pl-8 pr-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+                  />
                 </div>
-                {updateCheck.releaseUrl && (
+              </div>
+
+              <div className="md:col-span-3">
+                <button
+                  type="button"
+                  disabled={savingRepo}
+                  onClick={() => void handleSaveRepo()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {repoSavedFlag ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="text-emerald-300">تم حفظ المستودع</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                      <span>حفظ المستودع</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Optional GitHub Token Toggle */}
+            <div className="rounded-lg border border-slate-800/80 bg-[#0B0F17] px-4 py-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTokenBox((v) => !v)}
+                  className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span>رمز GitHub الاختياري (للمستودعات الخاصة أو رفع الحد)</span>
+                  {settings.hasGithubToken && (
+                    <span dir="ltr" className="font-mono text-emerald-400">
+                      ({settings.maskedGithubToken})
+                    </span>
+                  )}
+                  {showTokenBox ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {tokenSavedFlag && (
+                  <span className="text-xs text-emerald-400 inline-flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" />
+                    <span>تم حفظ الرمز مشفراً</span>
+                  </span>
+                )}
+              </div>
+
+              {showTokenBox && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="password"
+                    dir="ltr"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                    className="flex-1 min-w-[220px] rounded-lg border border-slate-700/80 bg-[#111827] px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+                  />
                   <button
                     type="button"
-                    onClick={() => void onOpenReleasePage(updateCheck.releaseUrl!)}
-                    className="inline-flex items-center gap-1.5 text-xs text-slate-300 hover:text-white cursor-pointer"
+                    disabled={savingToken || !tokenInput.trim()}
+                    onClick={() => void handleSaveToken()}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
-                    <span>عرض صفحة الإصدار</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
+                    حفظ الرمز مشفراً
                   </button>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold text-blue-300">
-                      يتوفر تحديث جديد: v{updateCheck.latestVersion}
-                      {updateCheck.releaseName &&
-                      updateCheck.releaseName !== `v${updateCheck.latestVersion}`
-                        ? ` · ${updateCheck.releaseName}`
-                        : ''}
+                  {settings.hasGithubToken && (
+                    <button
+                      type="button"
+                      disabled={savingToken}
+                      onClick={() => void handleClearToken()}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-red-500/40 text-red-300 hover:bg-red-950/30 cursor-pointer whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>مسح</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Delta Check Result */}
+            {deltaCheck && (
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
+                {deltaCheck.error ? (
+                  <div className="flex items-start gap-2.5 text-xs text-amber-300">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>{deltaCheck.error}</span>
+                  </div>
+                ) : !deltaCheck.hasChanges ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-emerald-400 font-medium">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        جميع ملفات الكود المدارة متطابقة تماماً مع آخر commit على الفرع{' '}
+                        <code dir="ltr">{deltaCheck.branch}</code>
+                        {deltaCheck.commitSha ? ` (${deltaCheck.commitSha.slice(0, 7)})` : ''}
+                      </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
-                      {updateCheck.assetName && (
-                        <span dir="ltr" className="font-mono text-slate-300">
-                          {updateCheck.assetName}
-                        </span>
-                      )}
-                      {updateCheck.assetSizeBytes && (
-                        <>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="text-sm font-semibold text-blue-300">
+                          تتوفر تغييرات جاهزة للتحديث الجزئي
+                          {deltaCheck.remoteVersion ? ` (v${deltaCheck.remoteVersion})` : ''}
+                          {deltaCheck.commitSha ? ` · ${deltaCheck.commitSha.slice(0, 7)}` : ''}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400 tabular-nums">
+                          <span className="text-blue-300">{deltaCheck.modifiedCount} معدّل</span>
                           <span aria-hidden="true">·</span>
-                          <span dir="ltr">{formatBytesMB(updateCheck.assetSizeBytes)}</span>
-                        </>
-                      )}
-                      {updateCheck.publishedAt && (
-                        <>
+                          <span className="text-emerald-300">{deltaCheck.addedCount} جديد</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-amber-300">{deltaCheck.removedCount} محذوف</span>
                           <span aria-hidden="true">·</span>
                           <span>
-                            {new Date(updateCheck.publishedAt).toLocaleDateString('ar-EG')}
+                            حجم التنزيل:{' '}
+                            <strong dir="ltr" className="text-slate-200 font-mono">
+                              {formatBytesHuman(deltaCheck.estimatedDownloadBytes)}
+                            </strong>{' '}
+                            بدلاً من <span dir="ltr">134 MB</span>
                           </span>
-                        </>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShowFilesList((v) => !v)}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs border border-slate-700/80 bg-[#111827] text-slate-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>عرض الملفات ({deltaCheck.items.length})</span>
+                          {showFilesList ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={applyingDelta || Boolean(deltaDownload?.active)}
+                          onClick={() => void handleApplyDelta()}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {applyingDelta || deltaDownload?.active ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : (
+                            <ArrowDownToLine className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>تنزيل وتطبيق التحديث وإعادة التشغيل</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Full-Installer Warning if Electron/Dependencies/Native Changed */}
+                    {deltaCheck.requiresFullInstaller && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3 space-y-1.5 text-xs text-amber-200">
+                        <div className="font-semibold flex items-center gap-1.5 text-amber-300">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>تنبيه: يتطلب هذا التحديث مراجعة أو تحميل المثبت الكامل (.exe)</span>
+                        </div>
+                        <ul className="list-disc list-inside space-y-0.5 text-amber-200/90">
+                          {deltaCheck.fullInstallerReasons.map((reason, idx) => (
+                            <li key={idx}>{reason}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Expandable File Diff List */}
+                    {showFilesList && (
+                      <div className="rounded-lg border border-slate-800 bg-[#111827] max-h-52 overflow-y-auto divide-y divide-slate-800/70">
+                        {deltaCheck.items.map((item) => {
+                          const badge = diffActionLabel(item.action);
+                          return (
+                            <div
+                              key={item.path}
+                              className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <code dir="ltr" className="font-mono text-slate-200 truncate">
+                                {item.path}
+                              </code>
+                              <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                                <span dir="ltr" className="font-mono text-slate-500">
+                                  {formatBytesHuman(item.sizeBytes)}
+                                </span>
+                                <span className={`font-medium ${badge.cls}`}>{badge.text}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Live Staging Download Progress */}
+                    {deltaDownload?.active && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-xs text-slate-300 tabular-nums">
+                          <span>
+                            {deltaDownload.phase === 'verifying'
+                              ? 'جاري التحقق من بصمة SHA-1 لجميع الملفات...'
+                              : `جاري التنزيل في مجلد التجهيز: ${deltaDownload.currentFile || ''}`}
+                          </span>
+                          <span dir="ltr" className="font-mono">
+                            {deltaDownload.completedFiles} / {deltaDownload.totalFiles} (
+                            {deltaProgressPercent}%)
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 transition-all duration-150"
+                            style={{ width: `${Math.max(8, deltaProgressPercent)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {(deltaDownload?.error || deltaError) && (
+                      <div className="text-xs text-red-300">
+                        {deltaDownload?.error || deltaError}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Collapsible Full .exe Release Installer (For Major Electron / Native Upgrades) */}
+            <div className="border-t border-slate-800/80 pt-3">
+              <button
+                type="button"
+                onClick={() => setShowFullInstallerBox((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                {showFullInstallerBox ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+                <span>خيار بديل: تحميل المثبت الكامل (.exe) من GitHub Releases</span>
+              </button>
+
+              {showFullInstallerBox && (
+                <div className="mt-3 rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs text-slate-400">
+                      استخدم المثبت الكامل فقط عند ترقية نسخة Electron أو إضافة حزم أصلية جديدة في{' '}
+                      <code dir="ltr">node_modules</code>.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={checkingUpdates || Boolean(updateDownload?.downloading)}
+                      onClick={() => void handleCheckFullUpdates()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-700 bg-[#111827] text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`}
+                      />
+                      <span>فحص إصدارات Releases</span>
+                    </button>
+                  </div>
+
+                  {updateCheck && (
+                    <div className="text-xs space-y-2 pt-2 border-t border-slate-800/80">
+                      {updateCheck.error ? (
+                        <div className="text-amber-300">{updateCheck.error}</div>
+                      ) : !updateCheck.hasUpdate ? (
+                        <div className="text-emerald-400">
+                          أنت تستخدم أحدث إصدار منشور في Releases (v{updateCheck.currentVersion})
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <span className="text-blue-300 font-medium">
+                            يتوفر مثبت كامل v{updateCheck.latestVersion}
+                            {updateCheck.assetSizeBytes
+                              ? ` (${formatBytesHuman(updateCheck.assetSizeBytes)})`
+                              : ''}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {updateCheck.releaseUrl && (
+                              <button
+                                type="button"
+                                onClick={() => void onOpenReleasePage(updateCheck.releaseUrl!)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>الصفحة</span>
+                              </button>
+                            )}
+                            {updateDownload?.filePath ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleInstallFullExe()}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
+                              >
+                                تشغيل المثبت الآن
+                              </button>
+                            ) : updateCheck.downloadUrl && updateCheck.assetName ? (
+                              <button
+                                type="button"
+                                disabled={Boolean(updateDownload?.downloading)}
+                                onClick={() =>
+                                  void onDownloadUpdate(
+                                    updateCheck.downloadUrl!,
+                                    updateCheck.assetName!
+                                  )
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
+                              >
+                                {updateDownload?.downloading
+                                  ? `جاري التنزيل (${updateDownload.percent ?? 0}%)...`
+                                  : 'تنزيل المثبت الكامل'}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      )}
+                      {installError && <div className="text-red-300">{installError}</div>}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: Incremental Backups & Manual Rollback */}
+        {updateTab === 'backups' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              <span>
+                يتم حفظ نسخة احتياطية للملفات المتغيرة فقط قبل كل تحديث (الحد الأقصى 5 نسخ
+                تلقائياً).
+              </span>
+              <button
+                type="button"
+                onClick={() => void onRefreshBackups()}
+                className="inline-flex items-center gap-1 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>تحديث القائمة</span>
+              </button>
+            </div>
+
+            {rollbackError && (
+              <div className="rounded-lg border border-red-500/30 bg-red-950/20 p-3 text-xs text-red-200">
+                {rollbackError}
+              </div>
+            )}
+
+            {deltaBackups.length === 0 ? (
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-6 text-center text-xs text-slate-400 space-y-2">
+                <Archive className="w-5 h-5 text-slate-500 mx-auto" />
+                <div>لا توجد نسخ احتياطية محفوظة بعد. ستظهر هنا تلقائياً عند إجراء أول تحديث.</div>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-[#0B0F17] overflow-hidden">
+                {deltaBackups.map((bak) => (
+                  <div
+                    key={bak.id}
+                    className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 font-medium text-slate-200">
+                        <History className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                        <span dir="ltr" className="font-mono">
+                          v{bak.fromVersion} ← v{bak.toVersion}
+                        </span>
+                        <span className="text-slate-500">·</span>
+                        <span className="text-slate-400">{backupSourceLabel(bak.source)}</span>
+                        {bak.commitSha && (
+                          <>
+                            <span className="text-slate-500">·</span>
+                            <span dir="ltr" className="font-mono text-slate-500">
+                              {bak.commitSha.slice(0, 7)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-slate-400 tabular-nums">
+                        {new Date(bak.createdAt).toLocaleString('ar-EG', {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        })}{' '}
+                        · {bak.modifiedCount} معدّل · {bak.addedCount} مضاف · {bak.removedCount}{' '}
+                        محذوف · الحجم: <span dir="ltr">{formatBytesHuman(bak.sizeBytes)}</span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={rollingBackId !== null}
+                      onClick={() => void handleRollback(bak.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-500/40 bg-amber-950/20 text-amber-200 hover:bg-amber-950/40 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {rollingBackId === bak.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>التراجع لهذه النسخة</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: Offline Zip or Folder Update */}
+        {updateTab === 'offline' && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-400 leading-relaxed">
+              حدّث ملفات الكود أوفلاين من ملف <code dir="ltr">.zip</code> (مثل أرشيف المستودع من
+              GitHub) أو من مجلد كود محلي مع حساب بصمة SHA-1، تجاهل{' '}
+              <code dir="ltr">node_modules/.git/dist</code>، وأخذ نسخة احتياطية قبل التطبيق.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={pickingOffline || applyingOffline}
+                onClick={() => void handlePickOffline('zip')}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <FileArchive className="w-4 h-4 text-blue-400 shrink-0" />
+                <span>اختيار ملف تحديث (ZIP)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={pickingOffline || applyingOffline}
+                onClick={() => void handlePickOffline('folder')}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <FolderOpen className="w-4 h-4 text-blue-400 shrink-0" />
+                <span>اختيار مجلد تحديث</span>
+              </button>
+            </div>
+
+            {offlineInspect && (
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
+                {offlineInspect.error ? (
+                  <div className="text-xs text-amber-300 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{offlineInspect.error}</span>
+                  </div>
+                ) : offlineInspect.items.length === 0 ? (
+                  <div className="text-xs text-emerald-400 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>الملفات في المصدر المختار مطابقة تماماً للإصدار المثبت حالياً.</span>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1 text-xs">
+                        <div className="text-slate-200 font-semibold">
+                          جاهز للتطبيق من{' '}
+                          {offlineInspect.sourceType === 'zip' ? 'ملف ZIP' : 'مجلد'}
+                          {offlineInspect.incomingVersion
+                            ? ` (v${offlineInspect.incomingVersion})`
+                            : ''}
+                        </div>
+                        <div className="text-slate-400 tabular-nums">
+                          {offlineInspect.modifiedCount} معدّل · {offlineInspect.addedCount} جديد ·{' '}
+                          {offlineInspect.removedCount} محذوف
+                        </div>
+                      </div>
+
+                      {offlineInspect.stagingId && (
+                        <button
+                          type="button"
+                          disabled={applyingOffline}
+                          onClick={() => void handleApplyOffline()}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                        >
+                          {applyingOffline ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : (
+                            <ArrowDownToLine className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>تطبيق التحديث وإعادة التشغيل</span>
+                        </button>
                       )}
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {updateCheck.releaseUrl && (
-                      <button
-                        type="button"
-                        onClick={() => void onOpenReleasePage(updateCheck.releaseUrl!)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs border border-slate-700/80 bg-[#111827] text-slate-200 hover:bg-slate-800 cursor-pointer"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>التفاصيل</span>
-                      </button>
-                    )}
-
-                    {updateDownload?.filePath ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleInstall()}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-500 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <ArrowDownToLine className="w-4 h-4 shrink-0" />
-                        <span>تحديث وتثبيت الآن</span>
-                      </button>
-                    ) : updateCheck.downloadUrl && updateCheck.assetName ? (
-                      <button
-                        type="button"
-                        disabled={Boolean(updateDownload?.downloading)}
-                        onClick={() =>
-                          void onDownloadUpdate(
-                            updateCheck.downloadUrl!,
-                            updateCheck.assetName!
-                          )
-                        }
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        {updateDownload?.downloading ? (
-                          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        ) : (
-                          <ArrowDownToLine className="w-4 h-4 shrink-0" />
-                        )}
-                        <span>
-                          {updateDownload?.downloading ? 'جاري التنزيل...' : 'تنزيل التحديث'}
-                        </span>
-                      </button>
-                    ) : (
-                      <span className="text-xs text-amber-400">
-                        لا يوجد ملف مثبت (.exe) مرفق في هذا الإصدار
-                      </span>
+                    {offlineInspect.requiresFullInstaller && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3 text-xs text-amber-200 space-y-1">
+                        <div className="font-semibold text-amber-300">
+                          تنبيه: تغييرات في package.json تتطلب مراجعة الاعتماديات أو المثبت الكامل
+                        </div>
+                        <ul className="list-disc list-inside space-y-0.5">
+                          {offlineInspect.fullInstallerReasons.map((r, i) => (
+                            <li key={i}>{r}</li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                   </div>
-                </div>
-
-                {updateCheck.releaseNotes && (
-                  <div className="rounded-lg border border-slate-800/80 bg-[#111827] p-3 text-xs text-slate-300 whitespace-pre-wrap max-h-36 overflow-y-auto">
-                    {updateCheck.releaseNotes}
-                  </div>
                 )}
-
-                {/* Download Progress */}
-                {updateDownload?.downloading && (
-                  <div className="space-y-1.5 pt-1">
-                    <div className="flex items-center justify-between text-xs text-slate-300 tabular-nums">
-                      <span>جاري تنزيل حزمة التحديث...</span>
-                      <span dir="ltr" className="font-mono">
-                        {formatBytesMB(updateDownload.downloadedBytes)}
-                        {updateDownload.totalBytes
-                          ? ` / ${formatBytesMB(updateDownload.totalBytes)}`
-                          : ''}
-                        {updateDownload.percent !== null ? ` (${updateDownload.percent}%)` : ''}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full bg-blue-500 transition-all duration-150"
-                        style={{ width: `${updateDownload.percent ?? 15}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {updateDownload?.error && (
-                  <div className="text-xs text-red-300">{updateDownload.error}</div>
-                )}
-
-                {installError && <div className="text-xs text-red-300">{installError}</div>}
+                {offlineError && <div className="text-xs text-red-300">{offlineError}</div>}
               </div>
             )}
           </div>

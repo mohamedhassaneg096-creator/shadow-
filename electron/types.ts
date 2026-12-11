@@ -70,6 +70,9 @@ export interface AppSettings {
   selectedWhisperModel: string | null;
   startWithWindows: boolean;
   githubRepo: string;
+  githubBranch: string;
+  hasGithubToken?: boolean;
+  maskedGithubToken?: string | null;
 }
 
 export interface UpdateCheckResult {
@@ -93,6 +96,86 @@ export interface UpdateDownloadProgress {
   totalBytes: number | null;
   percent: number | null;
   filePath: string | null;
+  error: string | null;
+}
+
+export type DeltaChangeAction = 'added' | 'modified' | 'removed';
+
+export interface DeltaDiffItem {
+  path: string;
+  action: DeltaChangeAction;
+  remoteSha: string | null;
+  localSha: string | null;
+  sizeBytes: number;
+}
+
+export interface DeltaCheckResult {
+  checkedAt: string;
+  repo: string;
+  branch: string;
+  currentVersion: string;
+  remoteVersion: string | null;
+  commitSha: string | null;
+  treeSha: string | null;
+  hasChanges: boolean;
+  addedCount: number;
+  modifiedCount: number;
+  removedCount: number;
+  estimatedDownloadBytes: number;
+  items: DeltaDiffItem[];
+  requiresFullInstaller: boolean;
+  fullInstallerReasons: string[];
+  truncatedTree: boolean;
+  error: string | null;
+}
+
+export interface DeltaDownloadProgress {
+  active: boolean;
+  phase: 'downloading' | 'verifying' | 'ready' | 'error';
+  completedFiles: number;
+  totalFiles: number;
+  currentFile: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  stagingId: string | null;
+  error: string | null;
+}
+
+export interface DeltaBackupRecord {
+  id: string;
+  createdAt: string;
+  fromVersion: string;
+  toVersion: string;
+  commitSha: string | null;
+  source: 'github' | 'zip' | 'folder' | 'auto_rollback' | 'manual_rollback';
+  modifiedCount: number;
+  addedCount: number;
+  removedCount: number;
+  sizeBytes: number;
+}
+
+export interface OfflineUpdateInspectResult {
+  sourcePath: string;
+  sourceType: 'zip' | 'folder';
+  currentVersion: string;
+  incomingVersion: string | null;
+  addedCount: number;
+  modifiedCount: number;
+  removedCount: number;
+  items: DeltaDiffItem[];
+  requiresFullInstaller: boolean;
+  fullInstallerReasons: string[];
+  stagingId: string | null;
+  error: string | null;
+}
+
+export interface StartupVersionNotice {
+  checkedAt: string;
+  currentVersion: string;
+  remoteVersion: string | null;
+  hasNewVersion: boolean;
+  commitSha: string | null;
+  autoRolledBackMessage: string | null;
   error: string | null;
 }
 
@@ -233,7 +316,7 @@ export interface ElectronAPI {
   onBrainsUpdated: (callback: (snapshot: BrainsSnapshot) => void) => () => void;
   onMcpUpdated: (callback: (mcp: McpServerState) => void) => () => void;
 
-  // GitHub Updates
+  // GitHub Release Updates (Full .exe Fallback)
   checkForUpdates: (githubRepo: string) => Promise<UpdateCheckResult>;
   downloadUpdate: (
     downloadUrl: string,
@@ -242,6 +325,24 @@ export interface ElectronAPI {
   installUpdate: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   openReleasePage: (releaseUrl: string) => Promise<{ ok: boolean }>;
   onUpdateDownloadProgress: (callback: (progress: UpdateDownloadProgress) => void) => () => void;
+
+  // Delta Updates & Version Management
+  saveGithubToken: (token: string) => Promise<AppSettings>;
+  checkDeltaUpdate: (githubRepo: string, branch?: string) => Promise<DeltaCheckResult>;
+  stageAndApplyDeltaUpdate: (
+    githubRepo: string,
+    branch: string,
+    checkResult: DeltaCheckResult
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeltaDownloadProgress: (callback: (progress: DeltaDownloadProgress) => void) => () => void;
+  getStartupVersionNotice: () => Promise<StartupVersionNotice | null>;
+  onStartupVersionNotice: (callback: (notice: StartupVersionNotice) => void) => () => void;
+  listDeltaBackups: () => Promise<DeltaBackupRecord[]>;
+  rollbackToBackup: (backupId: string) => Promise<{ ok: boolean; error?: string }>;
+  pickOfflineUpdateSource: (
+    mode: 'zip' | 'folder'
+  ) => Promise<OfflineUpdateInspectResult | null>;
+  applyOfflineStagedUpdate: (stagingId: string) => Promise<{ ok: boolean; error?: string }>;
 
   // Deterministic Ordered Tool Install & Live Execution Log
   installAndVerifyTool: (toolId: ToolId) => Promise<{

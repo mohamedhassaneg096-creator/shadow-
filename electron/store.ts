@@ -142,7 +142,8 @@ export function createDefaultSettings(
     useGpu: preset.useGpu,
     selectedWhisperModel: recommendedModelId,
     startWithWindows: false,
-    githubRepo: '',
+    githubRepo: 'mohamedhassaneg096-creator/shadow-',
+    githubBranch: 'main',
   };
 }
 
@@ -197,7 +198,13 @@ export function loadSettings(
           ? parsed.startWithWindows
           : defaults.startWithWindows,
       githubRepo:
-        typeof parsed.githubRepo === 'string' ? parsed.githubRepo.trim() : defaults.githubRepo,
+        typeof parsed.githubRepo === 'string' && parsed.githubRepo.trim()
+          ? parsed.githubRepo.trim()
+          : defaults.githubRepo,
+      githubBranch:
+        typeof parsed.githubBranch === 'string' && parsed.githubBranch.trim()
+          ? parsed.githubBranch.trim()
+          : defaults.githubBranch,
     };
   } catch {
     return defaults;

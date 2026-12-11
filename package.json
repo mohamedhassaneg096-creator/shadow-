@@ -46,15 +46,25 @@
   "build": {
     "appId": "com.videostudio.app",
     "productName": "VideoStudio",
+    "asar": false,
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "src/**/*",
+      "electron/**/*",
+      "scripts/**/*",
       "assets/icon.ico",
       "assets/icon.png",
       "assets/icon.svg",
+      "index.html",
+      "vite.config.ts",
+      "tsconfig.json",
+      "tsconfig.electron.json",
+      "metadata.json",
+      "run.bat",
       "package.json"
     ],
     "win": {

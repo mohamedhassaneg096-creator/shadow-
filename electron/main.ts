@@ -16,6 +16,19 @@ import {
   runIncrementalToolScan,
   verifyManualPath,
 } from './detector';
+import {
+  applyStagedUpdateAndRestart,
+  checkGitHubDeltaUpdate,
+  checkPendingBootRecovery,
+  downloadAndStageGitHubDelta,
+  getGithubTokenPublicInfo,
+  inspectAndStageOfflineUpdate,
+  listDeltaBackups,
+  markBootHealthy,
+  rollbackToBackupAndRestart,
+  runQuickStartupVersionCheck,
+  saveGithubTokenSecret,
+} from './deltaUpdater';
 import { detectHardwareInfo, recommendWhisperModel } from './hardware';
 import { runInstallSingleTool, runOrderedAutoSetupAll } from './installer';
 import { buildAgentSetupText, LocalMcpServer } from './mcpServer';
@@ -40,10 +53,13 @@ import type {
   BrainProfileInput,
   BrainRoleSelection,
   BrainsSnapshot,
+  DeltaCheckResult,
+  DeltaDownloadProgress,
   HardwareInfo,
   InstallProgressEvent,
   McpServerState,
   ScanProgressEvent,
+  StartupVersionNotice,
   ToolId,
   ToolsStoreData,
   UpdateDownloadProgress,
@@ -57,6 +73,8 @@ let mcpServer: LocalMcpServer | null = null;
 let cachedHardware: HardwareInfo | null = null;
 let cachedTools: ToolsStoreData = createEmptyToolsStore();
 let cachedSettings: AppSettings | null = null;
+let latestStartupNotice: StartupVersionNotice | null = null;
+let startupRollbackNotice: string | null = null;
 let currentScanProgress: ScanProgressEvent = {
   inProgress: false,
   currentToolId: null,
@@ -116,10 +134,19 @@ function broadcastToolsUpdated(toolsData: ToolsStoreData): void {
   }
 }
 
+function withTokenMeta(settings: AppSettings): AppSettings {
+  const tokenInfo = getGithubTokenPublicInfo();
+  return {
+    ...settings,
+    hasGithubToken: tokenInfo.hasGithubToken,
+    maskedGithubToken: tokenInfo.maskedGithubToken,
+  };
+}
+
 function broadcastSettingsUpdated(settings: AppSettings): void {
   cachedSettings = settings;
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('settings:updated', settings);
+    mainWindow.webContents.send('settings:updated', withTokenMeta(settings));
   }
 }
 
@@ -138,6 +165,19 @@ function broadcastMcpUpdated(mcpState: McpServerState): void {
 function broadcastInstallProgress(event: InstallProgressEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('tools:install-event', event);
+  }
+}
+
+function broadcastDeltaProgress(progress: DeltaDownloadProgress): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updates:delta-progress', progress);
+  }
+}
+
+function broadcastStartupNotice(notice: StartupVersionNotice): void {
+  latestStartupNotice = notice;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updates:startup-notice', notice);
   }
 }
 
@@ -186,7 +226,7 @@ async function ensureSettingsLoaded(): Promise<AppSettings> {
     broadcastSettingsUpdated(cachedSettings);
   }
 
-  return cachedSettings;
+  return withTokenMeta(cachedSettings);
 }
 
 async function startStartupScanIfNeeded(): Promise<void> {
@@ -301,6 +341,8 @@ function createMainWindow(): void {
 
 function registerIpcHandlers(): void {
   ipcMain.handle('app:get-initial-state', async (): Promise<AppStateSnapshot> => {
+    markBootHealthy();
+
     const existing = loadToolsStore();
     if (existing && !activeScanPromise) {
       cachedTools = existing;
@@ -409,16 +451,28 @@ function registerIpcHandlers(): void {
     const hardware = await ensureHardwareLoaded();
 
     const next: AppSettings = {
-      ...current,
-      ...partial,
+      performanceMode: partial.performanceMode ?? current.performanceMode,
       cpuThreads: Math.max(1, Math.min(hardware.logicalCores, partial.cpuThreads ?? current.cpuThreads)),
       ramLimitPercent: Math.max(20, Math.min(95, partial.ramLimitPercent ?? current.ramLimitPercent)),
       gpuLimitPercent: Math.max(25, Math.min(100, partial.gpuLimitPercent ?? current.gpuLimitPercent)),
       parallelJobs: Math.max(1, Math.min(16, partial.parallelJobs ?? current.parallelJobs)),
+      useGpu: typeof partial.useGpu === 'boolean' ? partial.useGpu : current.useGpu,
+      selectedWhisperModel:
+        partial.selectedWhisperModel !== undefined
+          ? partial.selectedWhisperModel
+          : current.selectedWhisperModel,
+      startWithWindows:
+        typeof partial.startWithWindows === 'boolean'
+          ? partial.startWithWindows
+          : current.startWithWindows,
       githubRepo:
         typeof partial.githubRepo === 'string'
           ? partial.githubRepo.trim()
           : current.githubRepo,
+      githubBranch:
+        typeof partial.githubBranch === 'string' && partial.githubBranch.trim()
+          ? partial.githubBranch.trim()
+          : current.githubBranch,
     };
 
     if (typeof partial.startWithWindows === 'boolean') {
@@ -435,7 +489,7 @@ function registerIpcHandlers(): void {
 
     saveSettings(next);
     cachedSettings = next;
-    return next;
+    return withTokenMeta(next);
   });
 
   ipcMain.handle('tools:copy-report', async () => {
@@ -506,7 +560,9 @@ function registerIpcHandlers(): void {
     const repo = (githubRepo || '').trim();
     const current = await ensureSettingsLoaded();
     if (repo !== current.githubRepo) {
-      const next = { ...current, githubRepo: repo };
+      const next: AppSettings = { ...current, githubRepo: repo };
+      delete next.hasGithubToken;
+      delete next.maskedGithubToken;
       saveSettings(next);
       cachedSettings = next;
     }
@@ -539,6 +595,86 @@ function registerIpcHandlers(): void {
     const ok = await openSafeReleaseUrl(releaseUrl);
     return { ok };
   });
+
+  // --- Delta Updates, Token Vault, Backups/Rollback & Offline Updates ---
+
+  ipcMain.handle('updates:save-token', async (_event, token: string): Promise<AppSettings> => {
+    saveGithubTokenSecret(token || '');
+    const current = await ensureSettingsLoaded();
+    broadcastSettingsUpdated(current);
+    return withTokenMeta(current);
+  });
+
+  ipcMain.handle('updates:delta-check', async (_event, githubRepo: string, branch?: string) => {
+    const repo = (githubRepo || '').trim();
+    const nextBranch = (branch || 'main').trim() || 'main';
+    const current = await ensureSettingsLoaded();
+    if (repo !== current.githubRepo || nextBranch !== current.githubBranch) {
+      const next = { ...current, githubRepo: repo, githubBranch: nextBranch };
+      delete next.hasGithubToken;
+      delete next.maskedGithubToken;
+      saveSettings(next);
+      cachedSettings = next;
+    }
+    return checkGitHubDeltaUpdate(repo, nextBranch);
+  });
+
+  ipcMain.handle(
+    'updates:delta-apply',
+    async (_event, githubRepo: string, branch: string, checkResult: DeltaCheckResult) => {
+      const staged = await downloadAndStageGitHubDelta(
+        githubRepo,
+        branch,
+        checkResult,
+        broadcastDeltaProgress
+      );
+      if (!staged.ok || !staged.stagingId) {
+        return { ok: false, error: staged.error || 'فشل تجهيز التحديث الجزئي' };
+      }
+      return applyStagedUpdateAndRestart(staged.stagingId, () => {
+        isQuitting = true;
+        mcpServer?.stop();
+      });
+    }
+  );
+
+  ipcMain.handle('updates:get-startup-notice', async () => {
+    return latestStartupNotice;
+  });
+
+  ipcMain.handle('updates:list-backups', async () => {
+    return listDeltaBackups();
+  });
+
+  ipcMain.handle('updates:rollback', async (_event, backupId: string) => {
+    return rollbackToBackupAndRestart(backupId, 'manual_rollback', () => {
+      isQuitting = true;
+      mcpServer?.stop();
+    });
+  });
+
+  ipcMain.handle('updates:pick-offline', async (_event, mode: 'zip' | 'folder') => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: mode === 'zip' ? 'اختر ملف التحديث (.zip)' : 'اختر مجلد التحديث',
+      properties: [mode === 'zip' ? 'openFile' : 'openDirectory'],
+      filters:
+        mode === 'zip'
+          ? [{ name: 'ملفات ZIP المضغوطة', extensions: ['zip'] }]
+          : undefined,
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return inspectAndStageOfflineUpdate(result.filePaths[0], mode);
+  });
+
+  ipcMain.handle('updates:apply-offline', async (_event, stagingId: string) => {
+    return applyStagedUpdateAndRestart(stagingId, () => {
+      isQuitting = true;
+      mcpServer?.stop();
+    });
+  });
 }
 
 // Single instance lock
@@ -557,12 +693,32 @@ if (!gotTheLock) {
 
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.videostudio.app');
+
+    const bootRecovery = checkPendingBootRecovery(() => {
+      isQuitting = true;
+      mcpServer?.stop();
+    });
+    if (bootRecovery.triggeredAutoRollback) {
+      return;
+    }
+    startupRollbackNotice = bootRecovery.rollbackNotice;
+
     registerIpcHandlers();
     createTray();
     createMainWindow();
 
     void startMcpServer();
     void ensureHardwareLoaded().then(() => startStartupScanIfNeeded());
+
+    // Quick startup version check in background (version comparison only, zero download)
+    void ensureSettingsLoaded().then(async (settings) => {
+      const notice = await runQuickStartupVersionCheck(
+        settings.githubRepo,
+        settings.githubBranch,
+        startupRollbackNotice
+      );
+      broadcastStartupNotice(notice);
+    });
   });
 
   app.on('window-all-closed', () => {

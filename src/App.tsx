@@ -12,8 +12,13 @@ import type {
   BrainProfileInput,
   BrainRoleSelection,
   BrainsSnapshot,
+  DeltaBackupRecord,
+  DeltaCheckResult,
+  DeltaDownloadProgress,
   InstallProgressEvent,
   McpServerState,
+  OfflineUpdateInspectResult,
+  StartupVersionNotice,
   ToolId,
   ToolsStoreData,
   UpdateCheckResult,
@@ -28,18 +33,27 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
+  const [deltaCheck, setDeltaCheck] = useState<DeltaCheckResult | null>(null);
+  const [deltaDownload, setDeltaDownload] = useState<DeltaDownloadProgress | null>(null);
+  const [deltaBackups, setDeltaBackups] = useState<DeltaBackupRecord[]>([]);
+  const [offlineInspect, setOfflineInspect] = useState<OfflineUpdateInspectResult | null>(null);
+  const [startupNotice, setStartupNotice] = useState<StartupVersionNotice | null>(null);
   const [installProgress, setInstallProgress] = useState<InstallProgressEvent | null>(null);
   const [installLogs, setInstallLogs] = useState<string[]>([]);
 
   const refreshInitialState = useCallback(async () => {
     if (!window.electronAPI) return;
     try {
-      const [state, brainsState] = await Promise.all([
+      const [state, brainsState, backupsList, notice] = await Promise.all([
         window.electronAPI.getInitialState(),
         window.electronAPI.getBrainsState(),
+        window.electronAPI.listDeltaBackups(),
+        window.electronAPI.getStartupVersionNotice(),
       ]);
       setSnapshot(state);
       setBrains(brainsState);
+      setDeltaBackups(backupsList);
+      if (notice) setStartupNotice(notice);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'تعذر قراءة حالة النظام');
     }
@@ -74,6 +88,14 @@ export default function App() {
       setUpdateDownload(prog);
     });
 
+    const unsubDeltaProgress = window.electronAPI.onDeltaDownloadProgress((prog) => {
+      setDeltaDownload(prog);
+    });
+
+    const unsubStartupNotice = window.electronAPI.onStartupVersionNotice((notice) => {
+      setStartupNotice(notice);
+    });
+
     const unsubInstallProgress = window.electronAPI.onInstallProgress((evt) => {
       setInstallProgress(evt);
       if (evt.logLine) {
@@ -91,6 +113,8 @@ export default function App() {
       unsubBrains();
       unsubMcp();
       unsubUpdateProgress();
+      unsubDeltaProgress();
+      unsubStartupNotice();
       unsubInstallProgress();
     };
   }, [refreshInitialState]);
@@ -236,6 +260,71 @@ export default function App() {
     await window.electronAPI.openReleasePage(releaseUrl);
   };
 
+  const handleSaveGithubToken = async (token: string) => {
+    if (!window.electronAPI) return;
+    const next = await window.electronAPI.saveGithubToken(token);
+    setSnapshot((prev) => (prev ? { ...prev, settings: next } : prev));
+  };
+
+  const handleCheckDeltaUpdates = async (githubRepo: string, branch: string) => {
+    if (!window.electronAPI) return;
+    setDeltaDownload(null);
+    const result = await window.electronAPI.checkDeltaUpdate(githubRepo, branch);
+    setDeltaCheck(result);
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              githubRepo: githubRepo.trim(),
+              githubBranch: branch.trim() || 'main',
+            },
+          }
+        : prev
+    );
+  };
+
+  const handleApplyDeltaUpdate = async (
+    githubRepo: string,
+    branch: string,
+    checkResult: DeltaCheckResult
+  ) => {
+    if (!window.electronAPI) return;
+    const res = await window.electronAPI.stageAndApplyDeltaUpdate(githubRepo, branch, checkResult);
+    if (!res.ok && res.error) {
+      throw new Error(res.error);
+    }
+  };
+
+  const handleRefreshBackups = async () => {
+    if (!window.electronAPI) return;
+    const list = await window.electronAPI.listDeltaBackups();
+    setDeltaBackups(list);
+  };
+
+  const handleRollbackToBackup = async (backupId: string) => {
+    if (!window.electronAPI) return;
+    const res = await window.electronAPI.rollbackToBackup(backupId);
+    if (!res.ok && res.error) {
+      throw new Error(res.error);
+    }
+  };
+
+  const handlePickOfflineSource = async (mode: 'zip' | 'folder') => {
+    if (!window.electronAPI) return;
+    const res = await window.electronAPI.pickOfflineUpdateSource(mode);
+    if (res) setOfflineInspect(res);
+  };
+
+  const handleApplyOfflineUpdate = async (stagingId: string) => {
+    if (!window.electronAPI) return;
+    const res = await window.electronAPI.applyOfflineStagedUpdate(stagingId);
+    if (!res.ok && res.error) {
+      throw new Error(res.error);
+    }
+  };
+
   const workingCount = snapshot
     ? Object.values(snapshot.toolsData.tools).filter((t) => t.status === 'working').length
     : null;
@@ -301,11 +390,23 @@ export default function App() {
               recommendedModelId={snapshot.recommendedModelId}
               updateCheck={updateCheck}
               updateDownload={updateDownload}
+              deltaCheck={deltaCheck}
+              deltaDownload={deltaDownload}
+              deltaBackups={deltaBackups}
+              offlineInspect={offlineInspect}
+              startupNotice={startupNotice}
               onSaveSettings={handleSaveSettings}
+              onSaveGithubToken={handleSaveGithubToken}
               onCheckUpdates={handleCheckUpdates}
               onDownloadUpdate={handleDownloadUpdate}
               onInstallUpdate={handleInstallUpdate}
               onOpenReleasePage={handleOpenReleasePage}
+              onCheckDeltaUpdates={handleCheckDeltaUpdates}
+              onApplyDeltaUpdate={handleApplyDeltaUpdate}
+              onRefreshBackups={handleRefreshBackups}
+              onRollbackToBackup={handleRollbackToBackup}
+              onPickOfflineSource={handlePickOfflineSource}
+              onApplyOfflineUpdate={handleApplyOfflineUpdate}
             />
           )}
         </div>
