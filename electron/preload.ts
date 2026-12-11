@@ -8,6 +8,7 @@ import type {
   BrainsSnapshot,
   BrainTestResult,
   ElectronAPI,
+  InstallProgressEvent,
   McpServerState,
   ScanProgressEvent,
   ToolId,
@@ -127,6 +128,29 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.on('updates:download-progress', listener);
     return () => {
       ipcRenderer.removeListener('updates:download-progress', listener);
+    };
+  },
+
+  // Deterministic Ordered Tool Install & Live Execution Log
+  installAndVerifyTool: (toolId: ToolId) =>
+    ipcRenderer.invoke('tools:install-one', toolId) as Promise<{
+      ok: boolean;
+      toolsData: ToolsStoreData;
+      error?: string;
+    }>,
+  runOrderedAutoSetup: () =>
+    ipcRenderer.invoke('tools:auto-setup-ordered') as Promise<{
+      ok: boolean;
+      toolsData: ToolsStoreData;
+      error?: string;
+    }>,
+  onInstallProgress: (callback: (event: InstallProgressEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: InstallProgressEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('tools:install-event', listener);
+    return () => {
+      ipcRenderer.removeListener('tools:install-event', listener);
     };
   },
 };

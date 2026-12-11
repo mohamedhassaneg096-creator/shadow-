@@ -17,6 +17,7 @@ import {
   verifyManualPath,
 } from './detector';
 import { detectHardwareInfo, recommendWhisperModel } from './hardware';
+import { runInstallSingleTool, runOrderedAutoSetupAll } from './installer';
 import { buildAgentSetupText, LocalMcpServer } from './mcpServer';
 import {
   createEmptyToolsStore,
@@ -40,6 +41,7 @@ import type {
   BrainRoleSelection,
   BrainsSnapshot,
   HardwareInfo,
+  InstallProgressEvent,
   McpServerState,
   ScanProgressEvent,
   ToolId,
@@ -130,6 +132,12 @@ function broadcastBrainsUpdated(snapshot: BrainsSnapshot): void {
 function broadcastMcpUpdated(mcpState: McpServerState): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('mcp:updated', mcpState);
+  }
+}
+
+function broadcastInstallProgress(event: InstallProgressEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('tools:install-event', event);
   }
 }
 
@@ -369,6 +377,31 @@ function registerIpcHandlers(): void {
     broadcastToolsUpdated(nextStore);
     await ensureSettingsLoaded();
     return verified;
+  });
+
+  ipcMain.handle('tools:install-one', async (_event, toolId: ToolId) => {
+    const res = await runInstallSingleTool(
+      toolId,
+      cachedTools,
+      broadcastInstallProgress,
+      (nextStore) => {
+        broadcastToolsUpdated(nextStore);
+      }
+    );
+    await ensureSettingsLoaded();
+    return res;
+  });
+
+  ipcMain.handle('tools:auto-setup-ordered', async () => {
+    const res = await runOrderedAutoSetupAll(
+      cachedTools,
+      broadcastInstallProgress,
+      (nextStore) => {
+        broadcastToolsUpdated(nextStore);
+      }
+    );
+    await ensureSettingsLoaded();
+    return res;
   });
 
   ipcMain.handle('settings:save', async (_event, partial: Partial<AppSettings>): Promise<AppSettings> => {

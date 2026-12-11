@@ -12,6 +12,7 @@ import type {
   BrainProfileInput,
   BrainRoleSelection,
   BrainsSnapshot,
+  InstallProgressEvent,
   McpServerState,
   ToolId,
   ToolsStoreData,
@@ -27,6 +28,8 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
+  const [installProgress, setInstallProgress] = useState<InstallProgressEvent | null>(null);
+  const [installLogs, setInstallLogs] = useState<string[]>([]);
 
   const refreshInitialState = useCallback(async () => {
     if (!window.electronAPI) return;
@@ -71,6 +74,16 @@ export default function App() {
       setUpdateDownload(prog);
     });
 
+    const unsubInstallProgress = window.electronAPI.onInstallProgress((evt) => {
+      setInstallProgress(evt);
+      if (evt.logLine) {
+        setInstallLogs((prev) => {
+          const next = [...prev, evt.logLine!];
+          return next.length > 300 ? next.slice(next.length - 300) : next;
+        });
+      }
+    });
+
     return () => {
       unsubProgress();
       unsubTools();
@@ -78,6 +91,7 @@ export default function App() {
       unsubBrains();
       unsubMcp();
       unsubUpdateProgress();
+      unsubInstallProgress();
     };
   }, [refreshInitialState]);
 
@@ -118,6 +132,27 @@ export default function App() {
     if (!window.electronAPI) return false;
     const res = await window.electronAPI.copyDiagnosticReport();
     return res.ok;
+  };
+
+  const handleInstallTool = async (toolId: ToolId) => {
+    if (!window.electronAPI) return;
+    setInstallLogs([]);
+    const res = await window.electronAPI.installAndVerifyTool(toolId);
+    setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
+    await refreshInitialState();
+  };
+
+  const handleRunOrderedSetup = async () => {
+    if (!window.electronAPI) return;
+    setInstallLogs([]);
+    const res = await window.electronAPI.runOrderedAutoSetup();
+    setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
+    await refreshInitialState();
+  };
+
+  const handleClearInstallLog = () => {
+    setInstallProgress(null);
+    setInstallLogs([]);
   };
 
   const handleSaveBrainProfile = async (input: BrainProfileInput) => {
@@ -237,8 +272,13 @@ export default function App() {
             <ToolsView
               toolsData={snapshot.toolsData}
               scanProgress={snapshot.scanProgress}
+              installProgress={installProgress}
+              installLogs={installLogs}
               onRescanAll={handleRescanAll}
               onPickManualPath={handlePickManualPath}
+              onInstallTool={handleInstallTool}
+              onRunOrderedSetup={handleRunOrderedSetup}
+              onClearInstallLog={handleClearInstallLog}
               onCopyReport={handleCopyReport}
             />
           ) : activeTab === 'brains' ? (

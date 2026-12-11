@@ -164,6 +164,47 @@ function collectSearchDirs(): string[] {
         dirs.push(...expandShallowDirs(pkgDir, 2));
       }
     }
+
+    // Python user-base Scripts (%APPDATA%\Python\Python3xx\Scripts) & Programs Python Scripts
+    const pythonUserBase = path.join(appData, 'Python');
+    if (existsDir(pythonUserBase)) {
+      for (const pyVer of safeReadDir(pythonUserBase)) {
+        if (!pyVer.isDirectory()) continue;
+        const scriptsDir = path.join(pythonUserBase, pyVer.name, 'Scripts');
+        if (existsDir(scriptsDir)) dirs.push(scriptsDir);
+      }
+    }
+
+    const pythonPrograms = path.join(localAppData, 'Programs', 'Python');
+    if (existsDir(pythonPrograms)) {
+      for (const pyVer of safeReadDir(pythonPrograms)) {
+        if (!pyVer.isDirectory()) continue;
+        const scriptsDir = path.join(pythonPrograms, pyVer.name, 'Scripts');
+        if (existsDir(scriptsDir)) dirs.push(scriptsDir);
+      }
+    }
+
+    // uv managed tools Scripts (%APPDATA%\uv\tools\*\Scripts & %LOCALAPPDATA%\uv\tools\*\Scripts)
+    for (const uvRoot of [path.join(appData, 'uv', 'tools'), path.join(localAppData, 'uv', 'tools')]) {
+      if (!existsDir(uvRoot)) continue;
+      for (const toolEntry of safeReadDir(uvRoot)) {
+        if (!toolEntry.isDirectory()) continue;
+        const scriptsDir = path.join(uvRoot, toolEntry.name, 'Scripts');
+        if (existsDir(scriptsDir)) dirs.push(scriptsDir);
+      }
+    }
+
+    // Common local virtual environments & VoiceStudio folders
+    const venvRoots = [
+      path.join(home, '.venv', 'Scripts'),
+      path.join(home, 'venv', 'Scripts'),
+      path.join(appData, 'VoiceStudio', 'venv', 'Scripts'),
+      path.join(localAppData, 'VoiceStudio', 'venv', 'Scripts'),
+      path.join(appData, 'pipx', 'venvs'),
+    ];
+    for (const candidate of venvRoots) {
+      if (existsDir(candidate)) dirs.push(candidate);
+    }
   } else {
     const commonUnix = ['/usr/local/bin', '/usr/bin', '/bin', path.join(os.homedir(), '.local', 'bin')];
     for (const d of commonUnix) {
@@ -290,11 +331,13 @@ async function discoverPythonExecutables(searchDirs: string[]): Promise<string[]
       }
     }
 
-    // pipx venvs
+    // pipx & uv tool venvs & common local venvs
     const pipxDirs = [
       path.join(home, 'pipx', 'venvs'),
       path.join(localAppData, 'pipx', 'pipx', 'venvs'),
       path.join(home, '.local', 'pipx', 'venvs'),
+      path.join(appData, 'uv', 'tools'),
+      path.join(localAppData, 'uv', 'tools'),
     ];
     for (const pipxRoot of pipxDirs) {
       if (!existsDir(pipxRoot)) continue;
@@ -303,6 +346,16 @@ async function discoverPythonExecutables(searchDirs: string[]): Promise<string[]
         const venvPy = path.join(pipxRoot, venv.name, 'Scripts', 'python.exe');
         if (existsFile(venvPy)) candidates.push(venvPy);
       }
+    }
+
+    const directVenvs = [
+      path.join(home, '.venv', 'Scripts', 'python.exe'),
+      path.join(home, 'venv', 'Scripts', 'python.exe'),
+      path.join(appData, 'VoiceStudio', 'venv', 'Scripts', 'python.exe'),
+      path.join(localAppData, 'VoiceStudio', 'venv', 'Scripts', 'python.exe'),
+    ];
+    for (const venvPy of directVenvs) {
+      if (existsFile(venvPy)) candidates.push(venvPy);
     }
   } else {
     candidates.push(...findExecutablesInDirs(['python3', 'python'], searchDirs));
@@ -698,11 +751,12 @@ async function detectPythonOrCliTool(
   const def = TOOL_DEFINITIONS[toolId];
   const allDirs = dedupePaths([...ctx.searchDirs, ...getPythonScriptsDirs(ctx.pythonExes)]);
   const cliCandidates = cliNames.length > 0 ? findExecutablesInDirs(cliNames, allDirs) : [];
+  const timeoutMs = toolId === 'whisperx' ? 35_000 : 15_000;
   let lastBroken: { path: string; error: string } | null = null;
 
-  // 1. Check direct CLI executables (PATH, Scripts/, pipx, conda)
+  // 1. Check direct CLI executables (PATH, Scripts/, pipx, uv, conda)
   for (const exe of cliCandidates) {
-    const res = await runExecutable(exe, verifyArgs, { timeoutMs: 15_000 });
+    const res = await runExecutable(exe, verifyArgs, { timeoutMs });
     if (res.ok) {
       return {
         id: toolId,
@@ -733,15 +787,12 @@ async function detectPythonOrCliTool(
     if (!specCheck.ok) continue;
 
     // Actually import/execute the package to confirm all native DLLs and dependencies work
-    const importSnippet =
-      toolId === 'faster_whisper'
-        ? `import ${pythonModule}; print(getattr(${pythonModule}, '__version__', 'installed'))`
-        : `import ${pythonModule}; print(getattr(${pythonModule}, '__version__', 'installed'))`;
+    const importSnippet = `import ${pythonModule}; print(getattr(${pythonModule}, '__version__', 'installed'))`;
 
-    let runRes = await runExecutable(pyExe, ['-c', importSnippet], { timeoutMs: 15_000 });
+    let runRes = await runExecutable(pyExe, ['-c', importSnippet], { timeoutMs });
     if (runRes.ok && toolId !== 'faster_whisper') {
       const modCliRes = await runExecutable(pyExe, ['-m', pythonModule, ...verifyArgs], {
-        timeoutMs: 15_000,
+        timeoutMs,
       });
       if (modCliRes.ok) {
         const version =
@@ -844,7 +895,10 @@ function inspectModelSnapshotDir(snapshotDir: string): { valid: boolean; sizeByt
             lower === 'model.safetensors' ||
             lower === 'pytorch_model.bin' ||
             lower.endsWith('.safetensors') ||
-            lower.endsWith('.pt')) &&
+            lower.endsWith('.pt') ||
+            lower.endsWith('.onnx') ||
+            lower.endsWith('.pth') ||
+            /^ggml-.*\.(bin|gguf)$/i.test(lower)) &&
           stat.size > 512 * 1024
         ) {
           hasWeights = true;
@@ -865,44 +919,83 @@ function normalizeModelId(rawName: string): string {
     .replace(/^guillaumekln--faster-whisper-/i, '')
     .replace(/^openai--whisper-/i, '')
     .replace(/^mobiuslabsgmbh--faster-whisper-/i, '')
+    .replace(/^hexgrad--Kokoro-/i, 'kokoro-')
     .replace(/--/g, '/')
-    .replace(/\.pt$/i, '');
+    .replace(/\.(pt|bin|onnx|pth|gguf)$/i, '');
+}
+
+async function readWindowsRegistryEnv(varName: string): Promise<string | null> {
+  if (!isWindows()) return null;
+  const regKeys = [
+    'HKCU\\Environment',
+    'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+  ];
+  for (const key of regKeys) {
+    const res = await runExecutable('reg.exe', ['query', key, '/v', varName], { timeoutMs: 3000 });
+    if (res.ok && res.stdout) {
+      const match = res.stdout.match(new RegExp(`${varName}\\s+REG_(?:SZ|EXPAND_SZ)\\s+(.+)`, 'i'));
+      if (match && match[1]) {
+        const val = match[1].trim();
+        if (val) return val;
+      }
+    }
+  }
+  return null;
 }
 
 function scanWhisperModelsInFolder(
   folder: string,
   models: DetectedWhisperModel[],
   brokenNotes: string[],
-  isCustom = false
+  defaultSource: DetectedWhisperModel['source'],
+  recurseSubfolders = false,
+  depth = 0
 ): void {
-  if (!existsDir(folder)) return;
+  if (!existsDir(folder) || depth > 2) return;
 
-  // Check if folder itself is a direct CTranslate2 / Whisper model directory
-  if (isCustom) {
-    const directCheck = inspectModelSnapshotDir(folder);
-    if (directCheck.valid) {
-      const name = path.basename(folder);
-      models.push({
-        id: normalizeModelId(name),
-        displayName: name,
-        source: 'custom',
-        path: folder,
-        sizeBytes: directCheck.sizeBytes,
-      });
-    }
+  const isCustom = defaultSource === 'custom';
+  const isKokoroFolder = /kokoro/i.test(folder);
+
+  // Check if folder itself is a direct CTranslate2 / Whisper / Kokoro model directory
+  const directCheck = inspectModelSnapshotDir(folder);
+  const directHasBin = existsFile(path.join(folder, 'model.bin')) ||
+    existsFile(path.join(folder, 'model.safetensors')) ||
+    existsFile(path.join(folder, 'pytorch_model.bin'));
+  if ((isCustom && directCheck.valid) || directHasBin) {
+    const name = path.basename(folder);
+    models.push({
+      id: normalizeModelId(name),
+      displayName: name,
+      category: /kokoro/i.test(name) || isKokoroFolder ? 'tts' : 'whisper',
+      source: defaultSource,
+      path: folder,
+      sizeBytes: directCheck.sizeBytes,
+    });
   }
 
   for (const entry of safeReadDir(folder)) {
     const full = path.join(folder, entry.name);
-    if (entry.isFile() && entry.name.toLowerCase().endsWith('.pt')) {
+    const lower = entry.name.toLowerCase();
+
+    if (entry.isFile()) {
+      const isWhisperFile =
+        lower.endsWith('.pt') ||
+        ((/^ggml-.*\.(bin|gguf)$/i.test(lower) || /whisper.*\.(bin|gguf)$/i.test(lower)) &&
+          lower !== 'model.bin');
+      const isKokoroFile =
+        (/kokoro/i.test(lower) || isKokoroFolder) &&
+        (lower.endsWith('.onnx') || lower.endsWith('.pth'));
+
+      if (!isWhisperFile && !isKokoroFile) continue;
+
       try {
         const stat = fs.statSync(full);
         if (stat.size > 512 * 1024) {
-          const modelId = normalizeModelId(entry.name);
           models.push({
-            id: modelId,
+            id: normalizeModelId(entry.name),
             displayName: entry.name,
-            source: isCustom ? 'custom' : 'whisper',
+            category: isKokoroFile ? 'tts' : 'whisper',
+            source: isKokoroFile ? 'kokoro' : defaultSource,
             path: full,
             sizeBytes: stat.size,
           });
@@ -916,7 +1009,10 @@ function scanWhisperModelsInFolder(
     }
 
     if (entry.isDirectory() && entry.name.startsWith('models--')) {
-      if (!/whisper/i.test(entry.name)) continue;
+      const isWhisperHf = /whisper/i.test(entry.name);
+      const isKokoroHf = /kokoro/i.test(entry.name);
+      if (!isWhisperHf && !isKokoroHf) continue;
+
       const snapshotsDir = path.join(full, 'snapshots');
       const snapshotEntries = safeReadDir(snapshotsDir).filter((d) => d.isDirectory());
       let foundValidSnapshot = false;
@@ -930,7 +1026,8 @@ function scanWhisperModelsInFolder(
           models.push({
             id: normalizeModelId(entry.name),
             displayName: cleanName,
-            source: isCustom ? 'custom' : 'huggingface',
+            category: isKokoroHf ? 'tts' : 'whisper',
+            source: isCustom ? 'custom' : isKokoroHf ? 'kokoro' : 'huggingface',
             path: snapPath,
             sizeBytes: check.sizeBytes || getDirSize(snapPath),
           });
@@ -944,17 +1041,16 @@ function scanWhisperModelsInFolder(
       continue;
     }
 
-    if (isCustom && entry.isDirectory()) {
-      const subCheck = inspectModelSnapshotDir(full);
-      if (subCheck.valid) {
-        models.push({
-          id: normalizeModelId(entry.name),
-          displayName: entry.name,
-          source: 'custom',
-          path: full,
-          sizeBytes: subCheck.sizeBytes,
-        });
-      }
+    if (entry.isDirectory() && (isCustom || recurseSubfolders)) {
+      if (/^(node_modules|\.git|venv|\.venv|__pycache__)$/i.test(entry.name)) continue;
+      scanWhisperModelsInFolder(
+        full,
+        models,
+        brokenNotes,
+        /kokoro/i.test(entry.name) ? 'kokoro' : defaultSource,
+        recurseSubfolders,
+        depth + 1
+      );
     }
   }
 }
@@ -963,31 +1059,72 @@ export async function detectWhisperModels(customFolder?: string | null): Promise
   const def = TOOL_DEFINITIONS.whisper_models;
   const home = os.homedir();
   const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+
+  const regHfCache = process.env.HUGGINGFACE_HUB_CACHE || (await readWindowsRegistryEnv('HUGGINGFACE_HUB_CACHE'));
+  const regHfHome = process.env.HF_HOME || (await readWindowsRegistryEnv('HF_HOME'));
 
   const hfDirs = dedupePaths([
-    process.env.HUGGINGFACE_HUB_CACHE || '',
-    process.env.HF_HOME ? path.join(process.env.HF_HOME, 'hub') : '',
+    regHfCache || '',
+    regHfHome ? path.join(regHfHome, 'hub') : '',
     path.join(home, '.cache', 'huggingface', 'hub'),
     path.join(localAppData, 'huggingface', 'hub'),
+    path.join(appData, 'huggingface', 'hub'),
   ]);
 
   const whisperDirs = dedupePaths([
     process.env.XDG_CACHE_HOME ? path.join(process.env.XDG_CACHE_HOME, 'whisper') : '',
+    process.env.WHISPER_CACHE || '',
     path.join(home, '.cache', 'whisper'),
     path.join(localAppData, 'whisper'),
+    path.join(appData, 'whisper'),
+    path.join(localAppData, 'faster-whisper'),
+  ]);
+
+  const voiceStudioDirs = dedupePaths([
+    path.join(appData, 'VoiceStudio'),
+    path.join(localAppData, 'VoiceStudio'),
+    path.join(home, 'Documents', 'VoiceStudio'),
+    path.join(home, 'VoiceStudio'),
+  ]);
+
+  const externalToolDirs = dedupePaths([
+    path.join(appData, 'Vibe'),
+    path.join(localAppData, 'Vibe'),
+    path.join(appData, 'github.com.thewh1teagle.vibe'),
+    path.join(localAppData, 'github.com.thewh1teagle.vibe'),
+    path.join(appData, 'Buzz'),
+    path.join(localAppData, 'Buzz'),
+  ]);
+
+  const kokoroDirs = dedupePaths([
+    path.join(home, '.cache', 'kokoro'),
+    path.join(localAppData, 'kokoro'),
+    path.join(appData, 'kokoro'),
+    path.join(home, 'kokoro'),
+    path.join(home, 'Documents', 'kokoro'),
   ]);
 
   const models: DetectedWhisperModel[] = [];
   const brokenNotes: string[] = [];
 
   for (const dir of hfDirs) {
-    scanWhisperModelsInFolder(dir, models, brokenNotes, false);
+    scanWhisperModelsInFolder(dir, models, brokenNotes, 'huggingface', false);
   }
   for (const dir of whisperDirs) {
-    scanWhisperModelsInFolder(dir, models, brokenNotes, false);
+    scanWhisperModelsInFolder(dir, models, brokenNotes, 'whisper', true);
+  }
+  for (const dir of voiceStudioDirs) {
+    scanWhisperModelsInFolder(dir, models, brokenNotes, 'voicestudio', true);
+  }
+  for (const dir of externalToolDirs) {
+    scanWhisperModelsInFolder(dir, models, brokenNotes, 'whisper', true);
+  }
+  for (const dir of kokoroDirs) {
+    scanWhisperModelsInFolder(dir, models, brokenNotes, 'kokoro', true);
   }
   if (customFolder) {
-    scanWhisperModelsInFolder(customFolder, models, brokenNotes, true);
+    scanWhisperModelsInFolder(customFolder, models, brokenNotes, 'custom', true);
   }
 
   // Deduplicate by resolved model path
@@ -1000,14 +1137,23 @@ export async function detectWhisperModels(customFolder?: string | null): Promise
   });
 
   if (uniqueModels.length > 0) {
+    const whisperCount = uniqueModels.filter((m) => m.category !== 'tts').length;
+    const ttsCount = uniqueModels.filter((m) => m.category === 'tts').length;
     const primaryPath = customFolder || path.dirname(uniqueModels[0].path);
+    const versionSummary =
+      ttsCount > 0 && whisperCount > 0
+        ? `${whisperCount} تفريغ · ${ttsCount} صوت`
+        : ttsCount > 0
+          ? `${ttsCount} نموذج صوت (Kokoro)`
+          : `${uniqueModels.length} ${uniqueModels.length === 1 ? 'نموذج' : 'نماذج'}`;
+
     return {
       id: 'whisper_models',
       name: def.name,
       purpose: def.purpose,
       status: 'working',
       path: primaryPath,
-      version: `${uniqueModels.length} ${uniqueModels.length === 1 ? 'نموذج' : 'نماذج'}`,
+      version: versionSummary,
       error: null,
       checkedAt: new Date().toISOString(),
       source: customFolder ? 'manual' : 'auto',
@@ -1067,6 +1213,30 @@ async function detectSingleTool(toolId: ToolId, ctx: DiscoveryContext): Promise<
     case 'whisper_models':
       return detectWhisperModels(null);
   }
+}
+
+export async function detectToolById(toolId: ToolId): Promise<ToolRecord> {
+  const ctx: DiscoveryContext = {
+    searchDirs: collectSearchDirs(),
+    nodeExe: null,
+    ffmpegDir: null,
+    pythonExes: [],
+    globalNpmRoots: [],
+  };
+  if (toolId === 'hyperframes') {
+    const nodeRec = await detectNodeJs(ctx);
+    if (nodeRec.status === 'working' && nodeRec.path) {
+      ctx.nodeExe = nodeRec.path;
+    }
+  } else if (
+    toolId === 'whisperx' ||
+    toolId === 'faster_whisper' ||
+    toolId === 'auto_editor' ||
+    toolId === 'manim'
+  ) {
+    await detectPython(ctx);
+  }
+  return detectSingleTool(toolId, ctx);
 }
 
 export async function verifyManualPath(toolId: ToolId, selectedPath: string): Promise<ToolRecord> {
@@ -1207,10 +1377,11 @@ export async function verifyManualPath(toolId: ToolId, selectedPath: string): Pr
   const cfg = moduleMap[toolId];
 
   if (isPythonBinary) {
+    const pyTimeoutMs = toolId === 'whisperx' ? 35_000 : 15_000;
     const importRes = await runExecutable(
       selectedPath,
       ['-c', `import ${cfg.mod}; print(getattr(${cfg.mod}, '__version__', 'installed'))`],
-      { timeoutMs: 15_000 }
+      { timeoutMs: pyTimeoutMs }
     );
     if (!importRes.ok) {
       return {
@@ -1227,7 +1398,7 @@ export async function verifyManualPath(toolId: ToolId, selectedPath: string): Pr
     }
     if (cfg.args.length > 0) {
       const cliRes = await runExecutable(selectedPath, ['-m', cfg.mod, ...cfg.args], {
-        timeoutMs: 15_000,
+        timeoutMs: pyTimeoutMs,
       });
       if (!cliRes.ok) {
         return {
@@ -1268,7 +1439,7 @@ export async function verifyManualPath(toolId: ToolId, selectedPath: string): Pr
   }
 
   const args = cfg.args.length > 0 ? cfg.args : ['--help'];
-  const res = await runExecutable(selectedPath, args, { timeoutMs: 15_000 });
+  const res = await runExecutable(selectedPath, args, { timeoutMs: toolId === 'whisperx' ? 35_000 : 15_000 });
   return {
     id: toolId,
     name: def.name,

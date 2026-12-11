@@ -15,7 +15,8 @@ export type ToolStatus = 'working' | 'broken' | 'missing';
 export interface DetectedWhisperModel {
   id: string;
   displayName: string;
-  source: 'huggingface' | 'whisper' | 'custom';
+  category?: 'whisper' | 'tts';
+  source: 'huggingface' | 'whisper' | 'voicestudio' | 'kokoro' | 'custom';
   path: string;
   sizeBytes: number;
 }
@@ -101,6 +102,28 @@ export interface ScanProgressEvent {
   currentToolName: string | null;
   completed: number;
   total: number;
+}
+
+export type InstallStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+
+export interface InstallQueueItem {
+  toolId: ToolId;
+  name: string;
+  order: number;
+  layerLabel: string;
+  status: InstallStepStatus;
+  detail: string | null;
+}
+
+export interface InstallProgressEvent {
+  active: boolean;
+  mode: 'single' | 'ordered_all';
+  currentToolId: ToolId | null;
+  currentToolName: string | null;
+  queue: InstallQueueItem[];
+  logLine: string | null;
+  finishedOk?: boolean;
+  error?: string | null;
 }
 
 // --- Phase A: Brains & MCP Types ---
@@ -219,4 +242,17 @@ export interface ElectronAPI {
   installUpdate: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   openReleasePage: (releaseUrl: string) => Promise<{ ok: boolean }>;
   onUpdateDownloadProgress: (callback: (progress: UpdateDownloadProgress) => void) => () => void;
+
+  // Deterministic Ordered Tool Install & Live Execution Log
+  installAndVerifyTool: (toolId: ToolId) => Promise<{
+    ok: boolean;
+    toolsData: ToolsStoreData;
+    error?: string;
+  }>;
+  runOrderedAutoSetup: () => Promise<{
+    ok: boolean;
+    toolsData: ToolsStoreData;
+    error?: string;
+  }>;
+  onInstallProgress: (callback: (event: InstallProgressEvent) => void) => () => void;
 }

@@ -219,7 +219,8 @@ export function recommendWhisperModel(
   models: DetectedWhisperModel[],
   hardware: HardwareInfo
 ): string | null {
-  if (!models || models.length === 0) {
+  const whisperOnly = (models || []).filter((m) => m.category !== 'tts');
+  if (whisperOnly.length === 0) {
     return null;
   }
 
@@ -227,7 +228,7 @@ export function recommendWhisperModel(
   const maxVramMB = hardware.gpus.reduce((max, g) => Math.max(max, g.vramMB ?? 0), 0);
   const hasNvidia = hardware.gpus.some((g) => g.vendor === 'NVIDIA');
 
-  const scored = models.map((model) => {
+  const scored = whisperOnly.map((model) => {
     const spec = scoreWhisperModelTier(model.id + ' ' + model.displayName);
     const fitsVram = hasNvidia && maxVramMB >= spec.minVramMB;
     const fitsRam = totalRamGB >= spec.minRamGB;
