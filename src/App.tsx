@@ -6,6 +6,17 @@ import { SettingsView } from './components/SettingsView';
 import { ActiveTab, Sidebar } from './components/Sidebar';
 import { StudioView } from './components/StudioView';
 import { ToolsView } from './components/ToolsView';
+import {
+  copyPreviewStylePrompt,
+  createPreviewVideoProject,
+  deletePreviewStyleTrack,
+  deletePreviewVideoProject,
+  EMPTY_PREVIEW_BRAINS,
+  loadPreviewStudio,
+  savePreviewStudio,
+  updatePreviewVideoProject,
+  upsertPreviewStyleTrack,
+} from './utils/previewStudioStore';
 import type {
   AgentId,
   AppSettings,
@@ -35,7 +46,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('tools');
   const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
   const [brains, setBrains] = useState<BrainsSnapshot | null>(null);
-  const [studio, setStudio] = useState<StudioStoreSnapshot | null>(null);
+  const [studio, setStudio] = useState<StudioStoreSnapshot | null>(() =>
+    typeof window !== 'undefined' && !window.electronAPI ? loadPreviewStudio() : null
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
@@ -235,15 +248,23 @@ export default function App() {
     return res.ok;
   };
 
-  // Studio handlers
+  // Studio handlers (work in both Electron desktop and interactive browser preview)
   const handleSelectStudioTrack = async (trackId: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) => (prev ? savePreviewStudio({ ...prev, activeTrackId: trackId }) : prev));
+      return;
+    }
     const next = await window.electronAPI.setStudioSelection({ activeTrackId: trackId });
     setStudio(next);
   };
 
   const handleSelectStudioProject = async (projectId: string | null) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) =>
+        prev ? savePreviewStudio({ ...prev, activeProjectId: projectId }) : prev
+      );
+      return;
+    }
     const next = await window.electronAPI.setStudioSelection({ activeProjectId: projectId });
     setStudio(next);
   };
@@ -255,25 +276,39 @@ export default function App() {
     sourceType?: StyleTrack['sourceType'];
     style: ReferenceStyleSpec;
   }) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) => (prev ? upsertPreviewStyleTrack(prev, track) : prev));
+      return;
+    }
     const next = await window.electronAPI.saveStyleTrack(track);
     setStudio(next);
   };
 
   const handleDeleteStyleTrack = async (trackId: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) => (prev ? deletePreviewStyleTrack(prev, trackId) : prev));
+      return;
+    }
     const next = await window.electronAPI.deleteStyleTrack(trackId);
     setStudio(next);
   };
 
   const handleCopyStylePrompt = async (trackId: string) => {
-    if (!window.electronAPI) return false;
+    if (!window.electronAPI) {
+      return studio ? copyPreviewStylePrompt(studio, trackId) : false;
+    }
     const res = await window.electronAPI.copyStylePrompt(trackId);
     return res.ok;
   };
 
   const handleAnalyzeReferenceVideo = async (trackName?: string) => {
-    if (!window.electronAPI) return { ok: false, error: 'غير متاح' };
+    if (!window.electronAPI) {
+      return {
+        ok: false,
+        error:
+          'تحليل الفيديو المرجعي واستخراج اللقطات عبر FFprobe/FFmpeg يعمل داخل البرنامج المثبت على Windows فقط.',
+      };
+    }
     const res = await window.electronAPI.pickAndAnalyzeReferenceVideo(trackName);
     if (res.snapshot) {
       setStudio(res.snapshot);
@@ -288,7 +323,10 @@ export default function App() {
     durationSec?: number;
     aspectRatio?: '16:9' | '9:16';
   }) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) => (prev ? createPreviewVideoProject(prev, input) : prev));
+      return;
+    }
     const next = await window.electronAPI.createVideoProject(input);
     setStudio(next);
   };
@@ -297,25 +335,46 @@ export default function App() {
     projectId: string,
     patch: Partial<VideoProductionProject>
   ) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) => (prev ? updatePreviewVideoProject(prev, projectId, patch) : prev));
+      return;
+    }
     const next = await window.electronAPI.updateVideoProject(projectId, patch);
     setStudio(next);
   };
 
   const handleDeleteVideoProject = async (projectId: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) => (prev ? deletePreviewVideoProject(prev, projectId) : prev));
+      return;
+    }
     const next = await window.electronAPI.deleteVideoProject(projectId);
     setStudio(next);
   };
 
   const handlePickProjectVoiceFile = async (projectId: string) => {
-    if (!window.electronAPI) return;
+    if (!window.electronAPI) {
+      setStudio((prev) =>
+        prev
+          ? updatePreviewVideoProject(prev, projectId, {
+              lastBrainOutputNote: 'اختيار ملف صوت من القرص يعمل في نسخة Windows المثبتة فقط.',
+            })
+          : prev
+      );
+      return;
+    }
     const next = await window.electronAPI.pickProjectVoiceFile(projectId);
     if (next) setStudio(next);
   };
 
   const handleExportProjectScriptText = async (projectId: string) => {
-    if (!window.electronAPI) return { ok: false };
+    if (!window.electronAPI) {
+      const proj = studio?.projects.find((p) => p.id === projectId);
+      if (proj) {
+        void navigator.clipboard?.writeText(proj.scriptText || '');
+      }
+      return { ok: false };
+    }
     return window.electronAPI.exportProjectScriptText(projectId);
   };
 
@@ -323,7 +382,13 @@ export default function App() {
     projectId: string,
     stage: 'script' | 'plan'
   ) => {
-    if (!window.electronAPI) return { ok: false, error: 'غير متاح' };
+    if (!window.electronAPI) {
+      return {
+        ok: false,
+        error:
+          'توليد السكربت وخطة المشاهد بالعقل يتطلب تشغيل نسخة سطح المكتب المثبتة حيث تُحفظ المفاتيح مشفرة ويعمل خادم MCP.',
+      };
+    }
     const res = await window.electronAPI.generateProjectStageWithBrain(projectId, stage);
     setStudio(res.snapshot);
     return { ok: res.ok, error: res.error };
@@ -455,8 +520,26 @@ export default function App() {
 
       <main className="flex-1 overflow-y-auto px-8 py-7">
         <div className="max-w-5xl mx-auto">
-          {!isElectron ? (
-            <BrowserNotice />
+          {!isElectron && activeTab !== 'studio' ? (
+            <BrowserNotice activeTab={activeTab} />
+          ) : !isElectron && activeTab === 'studio' && studio ? (
+            <StudioView
+              isDesktop={false}
+              studio={studio}
+              brains={EMPTY_PREVIEW_BRAINS}
+              onSelectTrack={handleSelectStudioTrack}
+              onSelectProject={handleSelectStudioProject}
+              onSaveTrack={handleSaveStyleTrack}
+              onDeleteTrack={handleDeleteStyleTrack}
+              onCopyStylePrompt={handleCopyStylePrompt}
+              onAnalyzeReferenceVideo={handleAnalyzeReferenceVideo}
+              onCreateProject={handleCreateVideoProject}
+              onUpdateProject={handleUpdateVideoProject}
+              onDeleteProject={handleDeleteVideoProject}
+              onPickVoiceFile={handlePickProjectVoiceFile}
+              onExportScriptText={handleExportProjectScriptText}
+              onGenerateStageWithBrain={handleGenerateProjectStageWithBrain}
+            />
           ) : loadError ? (
             <div className="rounded-xl border border-red-500/30 bg-red-950/20 p-6 text-sm text-red-200">
               {loadError}
@@ -492,6 +575,7 @@ export default function App() {
             />
           ) : activeTab === 'studio' ? (
             <StudioView
+              isDesktop={true}
               studio={studio}
               brains={brains}
               onSelectTrack={handleSelectStudioTrack}

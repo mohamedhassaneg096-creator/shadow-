@@ -27,6 +27,7 @@ import type {
 } from '../types/electron';
 
 interface StudioViewProps {
+  isDesktop: boolean;
   studio: StudioStoreSnapshot;
   brains: BrainsSnapshot;
   onSelectTrack: (trackId: string) => Promise<void>;
@@ -71,6 +72,7 @@ const STAGE_LABELS: Array<{ id: VideoStageId; label: string; fileName: string }>
 ];
 
 export function StudioView({
+  isDesktop,
   studio,
   brains,
   onSelectTrack,
@@ -257,6 +259,14 @@ export function StudioView({
           </button>
         </div>
       </div>
+
+      {!isDesktop && (
+        <div className="rounded-lg border border-blue-500/30 bg-blue-950/20 px-4 py-3 text-xs text-blue-200 leading-relaxed">
+          معاينة تفاعلية للاستوديو في المتصفح: يمكنك استعراض وتعديل «أسلوب 1» وإنشاء خطط
+          الفيديوهات محلياً، بينما يعمل تحليل الفيديو بـ FFmpeg وربط العقول وملفات المشروع داخل
+          نسخة VideoStudio المثبتة على Windows.
+        </div>
+      )}
 
       {analyzeError && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-950/25 px-4 py-3 text-xs text-amber-200 flex items-center gap-2">

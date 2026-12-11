@@ -125,7 +125,7 @@ export function Sidebar({
               <Clapperboard className="w-4 h-4 shrink-0" />
               <span>إنتاج الفيديوهات</span>
             </span>
-            {isDesktop && studioProjectsCount !== null && studioProjectsCount > 0 && (
+            {studioProjectsCount !== null && studioProjectsCount > 0 && (
               <span className="text-xs text-slate-400 tabular-nums">
                 {studioProjectsCount}
               </span>
