@@ -11,6 +11,8 @@
     "generate-icon": "node scripts/generate-icon.mjs",
     "build:electron": "node scripts/build-electron.mjs",
     "build": "node scripts/generate-icon.mjs && vite build && node scripts/build-electron.mjs",
+    "start": "npm run build && electron .",
+    "run": "npm run start",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release",
     "lint": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit"
