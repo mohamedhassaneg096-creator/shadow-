@@ -497,6 +497,8 @@ export default function App() {
     name: string;
     description: string;
     sourceType?: StyleTrack['sourceType'];
+    requiredTools?: StyleTrack['requiredTools'];
+    codeOnlyNoImageGen?: boolean;
     style: ReferenceStyleSpec;
   }) => {
     if (!window.electronAPI) {
@@ -712,7 +714,7 @@ export default function App() {
         checkedAt: new Date().toISOString(),
         repo: githubRepo,
         branch,
-        currentVersion: '1.5.0',
+        currentVersion: '1.6.0',
         remoteVersion: null,
         commitSha: null,
         treeSha: null,
@@ -934,6 +936,7 @@ export default function App() {
               isDesktop={isElectron}
               studio={studio}
               brains={brains}
+              toolsData={snapshot.toolsData}
               onSelectTrack={handleSelectStudioTrack}
               onSelectProject={handleSelectStudioProject}
               onSaveTrack={handleSaveStyleTrack}

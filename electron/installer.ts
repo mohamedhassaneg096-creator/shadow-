@@ -504,6 +504,7 @@ export async function runOrderedAutoSetupAll(
   };
 
   let failureCount = 0;
+  const failedSummaries: string[] = [];
 
   try {
     pushState(true, null, '=== بدء التجهيز التلقائي للبيئة وفق ترتيب الطبقات المحدد ===');
@@ -555,9 +556,11 @@ export async function runOrderedAutoSetupAll(
         pushState(true, toolId, `✓ اكتمل تفعيل ${item.name}`);
       } else {
         failureCount++;
+        const reason = res.error || 'تعذر التثبيت';
+        failedSummaries.push(`${item.name}: ${reason}`);
         item.status = 'failed';
-        item.detail = res.error || 'تعذر التثبيت';
-        pushState(true, toolId, `✗ فشل ${item.name}: ${res.error || 'خطأ غير معروف'}`);
+        item.detail = reason;
+        pushState(true, toolId, `✗ فشل ${item.name}: ${reason}`);
       }
     }
 
@@ -567,20 +570,21 @@ export async function runOrderedAutoSetupAll(
     onStoreChange(finalScan);
 
     const allOk = failureCount === 0;
+    const summaryText = failedSummaries.join(' | ');
     pushState(
       false,
       null,
       allOk
         ? '✓ انتهى التجهيز التلقائي المرتب بنجاح لجميع الأدوات.'
-        : `انتهى التجهيز مع ${failureCount} خطوات تعذر إكمالها. راجع السجل أعلاه.`,
+        : `انتهى التجهيز مع ${failureCount} خطوات تعذر إكمالها (${summaryText}). راجع السجل أعلاه.`,
       allOk,
-      allOk ? null : `تعذر إكمال ${failureCount} أدوات`
+      allOk ? null : `تعذر إكمال ${summaryText}`
     );
 
     return {
       ok: allOk,
       toolsData: finalScan,
-      error: allOk ? undefined : `تعذر إكمال ${failureCount} أدوات أثناء التجهيز`,
+      error: allOk ? undefined : `تعذر إكمال ${failureCount} أدوات أثناء التجهيز — ${summaryText}`,
     };
   } finally {
     installInFlight = false;

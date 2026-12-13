@@ -131,6 +131,17 @@ export function BrainsView({
       setFormError('الاختبار ده بيشتغل في النسخة المثبتة بس');
       return;
     }
+    const trimmedKey = apiKey.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    if (trimmedKey) {
+      for (let i = 0; i < trimmedKey.length; i++) {
+        if (trimmedKey.charCodeAt(i) > 255) {
+          setFormError(
+            'INVALID_HEADER_KEY: المفتاح يحتوي على رموز إخفاء (•••) أو أحرف غير صالحة — الصق المفتاح الأصلي كامل بدون نسخ القناع'
+          );
+          return;
+        }
+      }
+    }
     setSavingForm(true);
     try {
       const prevIds = new Set(brains.profiles.map((p) => p.id));
@@ -140,7 +151,7 @@ export function BrainsView({
         provider,
         baseUrl: baseUrl.trim(),
         model: model.trim(),
-        apiKey: apiKey.trim() || undefined,
+        apiKey: trimmedKey || undefined,
         clearKey,
       });
       const targetProfile =

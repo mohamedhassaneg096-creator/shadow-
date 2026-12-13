@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -17,11 +17,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { analyzeSkillFileContent } from '../../electron/skillImporter';
 import type {
   BrainsSnapshot,
   ReferenceStyleSpec,
+  SkillAnalysisReport,
   StudioStoreSnapshot,
   StyleTrack,
+  ToolsStoreData,
   VideoProductionProject,
   VideoStageId,
 } from '../types/electron';
@@ -30,6 +33,7 @@ interface StudioViewProps {
   isDesktop: boolean;
   studio: StudioStoreSnapshot;
   brains: BrainsSnapshot;
+  toolsData?: ToolsStoreData;
   onSelectTrack: (trackId: string) => Promise<void>;
   onSelectProject: (projectId: string | null) => Promise<void>;
   onSaveTrack: (track: {
@@ -37,6 +41,8 @@ interface StudioViewProps {
     name: string;
     description: string;
     sourceType?: StyleTrack['sourceType'];
+    requiredTools?: StyleTrack['requiredTools'];
+    codeOnlyNoImageGen?: boolean;
     style: ReferenceStyleSpec;
   }) => Promise<void>;
   onDeleteTrack: (trackId: string) => Promise<void>;
@@ -75,6 +81,7 @@ export function StudioView({
   isDesktop,
   studio,
   brains,
+  toolsData,
   onSelectTrack,
   onSelectProject,
   onSaveTrack,
@@ -118,6 +125,10 @@ export function StudioView({
   const [generatingStage, setGeneratingStage] = useState<'script' | 'plan' | null>(null);
   const [stageError, setStageError] = useState<string | null>(null);
   const [exportedVoicePath, setExportedVoicePath] = useState<string | null>(null);
+
+  // Skill / Reference file importer
+  const skillInputRef = useRef<HTMLInputElement | null>(null);
+  const [skillReport, setSkillReport] = useState<SkillAnalysisReport | null>(null);
 
   useEffect(() => {
     setTrackDraft(activeTrack ? JSON.parse(JSON.stringify(activeTrack)) : null);
@@ -235,6 +246,34 @@ export function StudioView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <input
+            ref={skillInputRef}
+            type="file"
+            accept=".md,.txt,.json,.yaml,.yml"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = () => {
+                const content = typeof reader.result === 'string' ? reader.result : '';
+                const report = analyzeSkillFileContent(file.name, content, activeTrack.style);
+                setSkillReport(report);
+              };
+              reader.readAsText(file, 'utf-8');
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => skillInputRef.current?.click()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FileText className="w-4 h-4 shrink-0" />
+            <span>استيراد ملف مهارة / مرجع</span>
+          </button>
+
           <button
             type="button"
             disabled={analyzingVideo}
@@ -275,6 +314,111 @@ export function StudioView({
         </div>
       )}
 
+      {skillReport && (
+        <section className="rounded-xl border border-emerald-500/40 bg-[#111827] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/80 pb-3">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-slate-100">
+                تحليل ملف المهارة: {skillReport.skillName}
+              </h2>
+              <p className="text-xs text-slate-400">
+                الملف: <code dir="ltr">{skillReport.fileName}</code> — يُستخرج الأسلوب القابل للتنفيذ
+                بالكود فقط بدون نموذج توليد صور.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSkillReport(null)}
+              className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              إغلاق
+            </button>
+          </div>
+
+          {skillReport.requiresImageGenModel && (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-4 py-3 text-xs text-amber-200 space-y-1">
+              <div className="font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>تم استبعاد أجزاء توليد الصور تلقائياً</span>
+              </div>
+              {skillReport.imageGenWarnings.map((w, i) => (
+                <div key={i} className="text-amber-300">
+                  • {w}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-2">
+              <div className="font-semibold text-slate-200">الأدوات المطلوبة لتشغيل الأسلوب</div>
+              <div className="space-y-1.5">
+                {skillReport.requiredTools.map((toolId) => {
+                  const rec = toolsData?.tools[toolId];
+                  const isWorking = isDesktop && rec?.checkedAt && rec.status === 'working';
+                  const statusLabel = !isDesktop || !rec?.checkedAt
+                    ? 'لسه متفحصش'
+                    : isWorking
+                      ? 'شغالة'
+                      : rec.status === 'broken'
+                        ? 'موجودة ولا تعمل'
+                        : 'ناقصة';
+                  return (
+                    <div key={toolId} className="flex items-center justify-between gap-2">
+                      <span className="text-slate-200">{rec?.name || toolId}</span>
+                      <span
+                        className={
+                          isWorking
+                            ? 'text-emerald-400 font-medium'
+                            : statusLabel === 'ناقصة' || statusLabel === 'موجودة ولا تعمل'
+                              ? 'text-amber-400 font-medium'
+                              : 'text-slate-400'
+                        }
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-2">
+              <div className="font-semibold text-slate-200">
+                القواعد والممنوعات المستخرجة ({skillReport.extractedForbidden.length})
+              </div>
+              <ul className="space-y-1 text-slate-300 list-disc list-inside max-h-36 overflow-y-auto">
+                {skillReport.suggestedTrack.style.forbidden.slice(0, 6).map((rule, idx) => (
+                  <li key={idx}>{rule}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-slate-800/80">
+            <button
+              type="button"
+              onClick={async () => {
+                await onSaveTrack({
+                  name: skillReport.suggestedTrack.name,
+                  description: skillReport.suggestedTrack.description,
+                  sourceType: 'manual',
+                  requiredTools: skillReport.requiredTools,
+                  codeOnlyNoImageGen: true,
+                  style: skillReport.suggestedTrack.style,
+                });
+                setSkillReport(null);
+                setSubTab('projects');
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إضافة الأسلوب وفتح المشاريع</span>
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Parent Layer: Style Tracks Strip */}
       <section className="rounded-xl border border-slate-800/90 bg-[#111827] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -300,7 +444,10 @@ export function StudioView({
             return (
               <div
                 key={track.id}
-                onClick={() => void onSelectTrack(track.id)}
+                onClick={() => {
+                  setSubTab('projects');
+                  void onSelectTrack(track.id);
+                }}
                 className={`rounded-lg border p-4 cursor-pointer transition-colors space-y-2 ${
                   isSelected
                     ? 'border-blue-500/70 bg-blue-600/10'
@@ -356,7 +503,7 @@ export function StudioView({
                   : 'text-slate-300 hover:text-slate-100'
               }`}
             >
-              خط إنتاج الفيديوهات ({trackProjects.length})
+              خط إنتاج ومشاريع ({trackProjects.length})
             </button>
             <button
               type="button"
@@ -399,7 +546,7 @@ export function StudioView({
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>مشروع فيديو داخل المسار</span>
+              <span>إنشاء مشروع</span>
             </button>
           </div>
         </div>
@@ -504,7 +651,7 @@ export function StudioView({
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" />
-                <span>إنشاء أول فيديو بهذا الأسلوب</span>
+                <span>إنشاء مشروع</span>
               </button>
             </div>
           ) : (
@@ -678,6 +825,26 @@ export function StudioView({
                           className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm text-slate-100"
                         />
                       </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs text-slate-300">
+                          مرجع أسلوب الكتابة (اختياري — يتبعه الـAPI عند كتابة السكربت)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={activeProject.brief.writingReference || ''}
+                          onChange={(e) =>
+                            void onUpdateProject(activeProject.id, {
+                              brief: {
+                                ...activeProject.brief,
+                                writingReference: e.target.value,
+                              },
+                            })
+                          }
+                          placeholder="الصق مثالاً أو وصفاً لنبرة الكتابة والجُمل التي يقلّدها الـAPI..."
+                          className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm text-slate-100"
+                        />
+                      </div>
                     </div>
                   )}
 
@@ -687,8 +854,8 @@ export function StudioView({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-xs text-slate-400">
                           {plannerConfigured
-                            ? 'اضغط «توليد بالعقل المخطط» لكتابة السكربت و5 عناوين وفق المرجع، أو اطلب من الوكيل عبر MCP.'
-                            : 'لم يتم تعيين عقل مخطط بعد — يمكنك كتابة السكربت يدوياً أو تعيين عقل من تبويب «العقول والربط (MCP)».'}
+                            ? 'الـAPI يتولى كتابة السكربت والعناوين وخطة المشاهد بقواعد وممنوعات الأسلوب — خطوتك اليدوية الوحيدة هي ملف الصوت.'
+                            : 'لم يتم تعيين عقل API نشط بعد — يمكنك تعيينه من تبويب «العقول والربط (MCP)».'}
                         </p>
 
                         <button
@@ -702,8 +869,28 @@ export function StudioView({
                           ) : (
                             <Sparkles className="w-3.5 h-3.5" />
                           )}
-                          <span>توليد السكربت و5 عناوين بالعقل</span>
+                          <span>توليد السكربت و5 عناوين بالـAPI</span>
                         </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs text-slate-300">
+                          مرجع أسلوب الكتابة (اختياري)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={activeProject.brief.writingReference || ''}
+                          onChange={(e) =>
+                            void onUpdateProject(activeProject.id, {
+                              brief: {
+                                ...activeProject.brief,
+                                writingReference: e.target.value,
+                              },
+                            })
+                          }
+                          placeholder="الصق مثالاً أو وصفاً لأسلوب الكتابة المطلوب..."
+                          className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-xs text-slate-100"
+                        />
                       </div>
 
                       {activeProject.titleSuggestions.length > 0 && (

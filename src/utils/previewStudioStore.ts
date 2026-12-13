@@ -1,4 +1,5 @@
 import { buildStylePromptText, createBuiltinStyle1Track } from '../../electron/builtinStyle1';
+import { BUILTIN_STYLE_2_ID, createBuiltinStyle2Track } from '../../electron/builtinStyle2';
 import type {
   BrainsSnapshot,
   ReferenceStyleSpec,
@@ -29,8 +30,11 @@ export function loadPreviewStudio(): StudioStoreSnapshot {
       const parsed = JSON.parse(raw) as Partial<StudioStoreSnapshot>;
       const tracks =
         Array.isArray(parsed.tracks) && parsed.tracks.length > 0
-          ? parsed.tracks
-          : [createBuiltinStyle1Track()];
+          ? [...parsed.tracks]
+          : [createBuiltinStyle1Track(), createBuiltinStyle2Track()];
+      if (!tracks.some((t) => t.id === BUILTIN_STYLE_2_ID)) {
+        tracks.push(createBuiltinStyle2Track());
+      }
       const projects = Array.isArray(parsed.projects) ? parsed.projects : [];
       const activeTrackId =
         typeof parsed.activeTrackId === 'string' &&
@@ -55,10 +59,11 @@ export function loadPreviewStudio(): StudioStoreSnapshot {
   }
 
   const style1 = createBuiltinStyle1Track();
+  const style2 = createBuiltinStyle2Track();
   const initial: StudioStoreSnapshot = {
-    tracks: [style1],
+    tracks: [style1, style2],
     projects: [],
-    activeTrackId: style1.id,
+    activeTrackId: style2.id,
     activeProjectId: null,
     studioFolderPath: 'تخزين معاينة المتصفح المحلي (localStorage)',
   };
@@ -82,6 +87,8 @@ export function upsertPreviewStyleTrack(
     name: string;
     description: string;
     sourceType?: StyleTrack['sourceType'];
+    requiredTools?: StyleTrack['requiredTools'];
+    codeOnlyNoImageGen?: boolean;
     style: ReferenceStyleSpec;
   }
 ): StudioStoreSnapshot {
@@ -96,6 +103,8 @@ export function upsertPreviewStyleTrack(
       name: input.name.trim() || 'مسار أسلوب',
       description: input.description.trim(),
       sourceType: input.sourceType ?? nextTracks[idx].sourceType,
+      requiredTools: input.requiredTools ?? nextTracks[idx].requiredTools,
+      codeOnlyNoImageGen: input.codeOnlyNoImageGen ?? nextTracks[idx].codeOnlyNoImageGen,
       style: input.style,
       updatedAt: now,
     };
@@ -107,6 +116,8 @@ export function upsertPreviewStyleTrack(
       name: input.name.trim() || 'مسار أسلوب جديد',
       description: input.description.trim(),
       sourceType: input.sourceType ?? 'manual',
+      requiredTools: input.requiredTools,
+      codeOnlyNoImageGen: input.codeOnlyNoImageGen,
       createdAt: now,
       updatedAt: now,
       referenceVideo: null,
@@ -385,7 +396,7 @@ export function createPreviewAppSnapshot(): AppStateSnapshot {
       completed: 0,
       total: 0,
     },
-    appVersion: '1.5.0',
+    appVersion: '1.6.0',
     recommendedModelId: null,
     userDataPath: 'تخزين معاينة المتصفح (localStorage)',
   };

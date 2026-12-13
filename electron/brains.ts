@@ -299,6 +299,18 @@ export function upsertBrainProfile(
   // Model ID is optional — when blank, VideoStudio automatically selects/discovers a free model
   const model = (input.model ?? '').trim();
 
+  const validateAndCleanApiKey = (raw: string): string => {
+    const cleaned = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    for (let i = 0; i < cleaned.length; i++) {
+      if (cleaned.charCodeAt(i) > 255) {
+        throw new Error(
+          'INVALID_HEADER_KEY: المفتاح يحتوي على رموز إخفاء (•••) أو أحرف غير صالحة — الصق المفتاح الأصلي كامل بدون نسخ القناع'
+        );
+      }
+    }
+    return cleaned;
+  };
+
   const existingIdx = input.id
     ? store.profiles.findIndex((p) => p.id === input.id)
     : -1;
@@ -311,7 +323,7 @@ export function upsertBrainProfile(
     if (input.clearKey) {
       encryptedKey = null;
     } else if (input.apiKey !== undefined && input.apiKey.trim() !== '') {
-      encryptedKey = encryptSecret(input.apiKey);
+      encryptedKey = encryptSecret(validateAndCleanApiKey(input.apiKey));
     }
 
     const configChanged =
@@ -337,7 +349,9 @@ export function upsertBrainProfile(
     const id = crypto.randomUUID();
     savedProfileId = id;
     const encryptedKey =
-      input.apiKey && input.apiKey.trim() ? encryptSecret(input.apiKey) : null;
+      input.apiKey && input.apiKey.trim()
+        ? encryptSecret(validateAndCleanApiKey(input.apiKey))
+        : null;
     store.profiles.push({
       id,
       name,
@@ -673,10 +687,32 @@ async function runLightweightModelsProbe(
 
   const headers: Record<string, string> = {};
   if (apiKey) {
+    const cleanedKey = apiKey.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    for (let i = 0; i < cleanedKey.length; i++) {
+      if (cleanedKey.charCodeAt(i) > 255) {
+        const msg =
+          'المفتاح يحتوي على رموز إخفاء (•••) أو أحرف غير صالحة — الصق المفتاح الأصلي كامل بدون نسخ القناع';
+        return {
+          testedAt: new Date().toISOString(),
+          ok: false,
+          error: `INVALID_HEADER_KEY: ${msg}`,
+          errorCode: 'INVALID_HEADER_KEY',
+          errorDescription: msg,
+          rawError: `API key contains non-Latin1 character code ${cleanedKey.charCodeAt(i)} at index ${i}`,
+          modelCount: null,
+          testedModel: null,
+          canSeeImages: false,
+          imageNote: null,
+          canSeeVideo: false,
+          videoNote: null,
+          latencyMs: Date.now() - started,
+        };
+      }
+    }
     if (isNativeGemini) {
-      headers['x-goog-api-key'] = apiKey;
+      headers['x-goog-api-key'] = cleanedKey;
     } else {
-      headers.Authorization = `Bearer ${apiKey}`;
+      headers.Authorization = `Bearer ${cleanedKey}`;
     }
   }
   if (profile.provider === 'openrouter') {
@@ -948,11 +984,26 @@ export async function invokeBrainPrompt(options: {
     }
   }
 
-  const candidates =
-    profile.testResult?.ok && profile.testResult.testedModel
-      ? [profile.testResult.testedModel]
-      : await resolveFreeModelCandidates(profile, apiKey, wantVision);
-  const modelToUse = profile.model.trim() || candidates[0] || '';
+  const cleanedKey = apiKey ? apiKey.replace(/[\u200B-\u200D\uFEFF]/g, '').trim() : null;
+  if (cleanedKey) {
+    for (let i = 0; i < cleanedKey.length; i++) {
+      if (cleanedKey.charCodeAt(i) > 255) {
+        return {
+          ok: false,
+          error:
+            'INVALID_HEADER_KEY: المفتاح يحتوي على رموز إخفاء (•••) أو أحرف غير صالحة — الصق المفتاح الأصلي كامل بدون نسخ القناع',
+        };
+      }
+    }
+  }
+
+  const discovered = await resolveFreeModelCandidates(profile, cleanedKey, wantVision);
+  const candidateList = Array.from(
+    new Set(
+      [profile.model.trim(), profile.testResult?.testedModel || '', ...discovered].filter(Boolean)
+    )
+  ).slice(0, 4);
+  const modelsToTry = candidateList.length > 0 ? candidateList : [''];
 
   const userContent: unknown = wantVision
     ? [
@@ -964,23 +1015,31 @@ export async function invokeBrainPrompt(options: {
       ]
     : options.prompt;
 
-  const res = await callOpenAiCompatible(
-    profile.baseUrl,
-    apiKey,
-    modelToUse,
-    [{ role: 'user', content: userContent }],
-    profile.provider,
-    maxTokens,
-    45_000
-  );
-
-  if (!res.ok) {
-    return { ok: false, error: res.error || 'فشل تنفيذ الطلب على النموذج' };
+  let lastError: string | null = null;
+  for (const modelToUse of modelsToTry) {
+    const res = await callOpenAiCompatible(
+      profile.baseUrl,
+      cleanedKey,
+      modelToUse,
+      [{ role: 'user', content: userContent }],
+      profile.provider,
+      maxTokens,
+      45_000
+    );
+    if (res.ok) {
+      return {
+        ok: true,
+        text: res.text,
+        modelUsed: res.usedModel || modelToUse,
+        brainName: profile.name,
+      };
+    }
+    lastError = res.error || 'فشل تنفيذ الطلب على النموذج';
+    // Do not retry other models when the key itself or endpoint URL is invalid
+    if (/\bhttp\s*(401|403|404)\b/i.test(lastError)) {
+      break;
+    }
   }
-  return {
-    ok: true,
-    text: res.text,
-    modelUsed: res.usedModel || modelToUse,
-    brainName: profile.name,
-  };
+
+  return { ok: false, error: lastError || 'فشل تنفيذ الطلب على النموذج' };
 }

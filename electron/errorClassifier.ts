@@ -3,8 +3,11 @@ export type AppErrorCode =
   | 'CONNECTION_REFUSED'
   | 'TIMEOUT'
   | 'INVALID_API_KEY'
+  | 'INVALID_HEADER_KEY'
   | 'WRONG_BASE_URL'
   | 'RATE_LIMITED'
+  | 'PROVIDER_NOT_CONFIGURED'
+  | 'SSL_ERROR'
   | 'NETWORK_UNREACHABLE'
   | 'UNKNOWN_ERROR';
 
@@ -84,6 +87,7 @@ export function formatRawError(err: unknown): string {
 
 export function classifyHttpStatus(status: number, rawBody = ''): ClassifiedError {
   const fullRaw = rawBody ? `HTTP ${status}\n${rawBody}` : `HTTP ${status}`;
+  const lower = rawBody.toLowerCase();
   if (status === 401 || status === 403) {
     return {
       code: 'INVALID_API_KEY',
@@ -95,6 +99,20 @@ export function classifyHttpStatus(status: number, rawBody = ''): ClassifiedErro
     return {
       code: 'WRONG_BASE_URL',
       description: 'المسار غلط',
+      rawError: fullRaw,
+    };
+  }
+  if (
+    status === 503 ||
+    lower.includes('no candidate model') ||
+    lower.includes('no key configured') ||
+    lower.includes('usable provider key') ||
+    lower.includes('all models exhausted')
+  ) {
+    return {
+      code: 'PROVIDER_NOT_CONFIGURED',
+      description:
+        'الـ Proxy / المزود ده مفيهوش مفتاح API شغال جوه لوحة التحكم بتاعته أو كل الموديلات خلصت حالياً',
       rawError: fullRaw,
     };
   }
@@ -116,14 +134,44 @@ export function classifyError(err: unknown, httpStatus?: number | null): Classif
   const rawError = formatRawError(err);
 
   if (typeof httpStatus === 'number' && httpStatus >= 400) {
-    const httpRes = classifyHttpStatus(httpStatus, rawError);
-    return httpRes;
+    return classifyHttpStatus(httpStatus, rawError);
   }
 
   const causeCode = extractCauseCode(err);
   const name = err instanceof Error ? err.name : '';
   const msg = err instanceof Error ? err.message : String(err ?? '');
   const lower = `${msg}\n${rawError}`.toLowerCase();
+
+  // Masked / non-Latin1 characters inside HTTP Authorization header
+  if (
+    lower.includes('bytestring') ||
+    lower.includes('greater than 255') ||
+    lower.includes('رموز إخفاء') ||
+    lower.includes('invalid_header_key')
+  ) {
+    return {
+      code: 'INVALID_HEADER_KEY',
+      description:
+        'المفتاح يحتوي على رموز إخفاء (•••) أو أحرف غير صالحة — الصق المفتاح الأصلي كامل بدون نسخ القناع',
+      rawError,
+    };
+  }
+
+  // SSL / TLS hostname errors
+  if (
+    (causeCode && causeCode.includes('SSL')) ||
+    lower.includes('err_ssl_') ||
+    lower.includes('tlsv1_alert_unrecognized_name') ||
+    lower.includes('cert_') ||
+    lower.includes('ssl routines')
+  ) {
+    return {
+      code: 'SSL_ERROR',
+      description:
+        'شهادة SSL أو رابط الواجهة (Base URL) غير صحيح — تأكد من الدومين المكتوب واستخدام الرابط الرسمي',
+      rawError,
+    };
+  }
 
   if (causeCode === 'ENOTFOUND' || lower.includes('enotfound')) {
     return {
@@ -168,6 +216,22 @@ export function classifyError(err: unknown, httpStatus?: number | null): Classif
     };
   }
 
+  // Check HTTP 503 / missing provider key BEFORE rate-limit wording check
+  if (
+    /\bhttp\s*503\b/.test(lower) ||
+    lower.includes('no candidate model') ||
+    lower.includes('no key configured') ||
+    lower.includes('usable provider key') ||
+    lower.includes('all models exhausted')
+  ) {
+    return {
+      code: 'PROVIDER_NOT_CONFIGURED',
+      description:
+        'الـ Proxy / المزود ده مفيهوش مفتاح API شغال جوه لوحة التحكم بتاعته أو كل الموديلات خلصت حالياً',
+      rawError,
+    };
+  }
+
   // Fallback inspection for HTTP codes embedded in plain error messages
   if (/\bhttp\s*401\b|\bhttp\s*403\b|\b401\b|\b403\b/.test(lower)) {
     return {
@@ -183,7 +247,7 @@ export function classifyError(err: unknown, httpStatus?: number | null): Classif
       rawError,
     };
   }
-  if (/\bhttp\s*429\b|\b429\b|rate[_\s-]?limit/.test(lower)) {
+  if (/\bhttp\s*429\b|\bstatus[:\s]*429\b|rate[_\s-]?limit/.test(lower)) {
     return {
       code: 'RATE_LIMITED',
       description: 'تم تجاوز حد الطلبات المسموح (Rate Limit)',

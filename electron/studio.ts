@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { invokeBrainPrompt } from './brains';
 import { buildStylePromptText, createBuiltinStyle1Track } from './builtinStyle1';
+import { BUILTIN_STYLE_2_ID, createBuiltinStyle2Track } from './builtinStyle2';
 import { runExecutable } from './execSafe';
 import type {
   ExtractedVideoFrame,
@@ -16,7 +17,7 @@ import type {
   VideoScenePlanItem,
 } from './types';
 
-export { buildStylePromptText, createBuiltinStyle1Track };
+export { buildStylePromptText, createBuiltinStyle1Track, createBuiltinStyle2Track };
 
 interface StudioStoreFile {
   version: 1;
@@ -52,11 +53,12 @@ function loadStudioStore(): StudioStoreFile {
   const filePath = getStudioFilePath();
   if (!fs.existsSync(filePath)) {
     const style1 = createBuiltinStyle1Track();
+    const style2 = createBuiltinStyle2Track();
     const initial: StudioStoreFile = {
       version: 1,
-      tracks: [style1],
+      tracks: [style1, style2],
       projects: [],
-      activeTrackId: style1.id,
+      activeTrackId: style2.id,
       activeProjectId: null,
     };
     saveStudioStore(initial);
@@ -67,8 +69,13 @@ function loadStudioStore(): StudioStoreFile {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StudioStoreFile>;
     let tracks = Array.isArray(parsed.tracks) ? parsed.tracks : [];
+    let modified = false;
     if (tracks.length === 0) {
-      tracks = [createBuiltinStyle1Track()];
+      tracks = [createBuiltinStyle1Track(), createBuiltinStyle2Track()];
+      modified = true;
+    } else if (!tracks.some((t) => t.id === BUILTIN_STYLE_2_ID)) {
+      tracks.push(createBuiltinStyle2Track());
+      modified = true;
     }
     const projects = Array.isArray(parsed.projects) ? parsed.projects : [];
     const activeTrackId =
@@ -80,20 +87,25 @@ function loadStudioStore(): StudioStoreFile {
         ? parsed.activeProjectId
         : null;
 
-    return {
+    const result: StudioStoreFile = {
       version: 1,
       tracks,
       projects,
       activeTrackId,
       activeProjectId,
     };
+    if (modified) {
+      saveStudioStore(result);
+    }
+    return result;
   } catch {
     const style1 = createBuiltinStyle1Track();
+    const style2 = createBuiltinStyle2Track();
     return {
       version: 1,
-      tracks: [style1],
+      tracks: [style1, style2],
       projects: [],
-      activeTrackId: style1.id,
+      activeTrackId: style2.id,
       activeProjectId: null,
     };
   }
@@ -200,6 +212,8 @@ export function upsertStyleTrack(input: {
   name: string;
   description: string;
   sourceType?: StyleTrack['sourceType'];
+  requiredTools?: StyleTrack['requiredTools'];
+  codeOnlyNoImageGen?: boolean;
   referenceVideo?: ReferenceVideoAnalysis | null;
   style: ReferenceStyleSpec;
 }): StudioStoreSnapshot {
@@ -217,6 +231,8 @@ export function upsertStyleTrack(input: {
       name: cleanName,
       description: input.description.trim(),
       sourceType: input.sourceType ?? prev.sourceType,
+      requiredTools: input.requiredTools ?? prev.requiredTools,
+      codeOnlyNoImageGen: input.codeOnlyNoImageGen ?? prev.codeOnlyNoImageGen,
       referenceVideo:
         input.referenceVideo !== undefined ? input.referenceVideo : prev.referenceVideo,
       style: input.style,
@@ -230,6 +246,8 @@ export function upsertStyleTrack(input: {
       name: cleanName,
       description: input.description.trim(),
       sourceType: input.sourceType ?? 'manual',
+      requiredTools: input.requiredTools,
+      codeOnlyNoImageGen: input.codeOnlyNoImageGen,
       createdAt: now,
       updatedAt: now,
       referenceVideo: input.referenceVideo ?? null,
@@ -644,17 +662,26 @@ export async function generateProjectStageWithBrain(
   const styleBrief = buildStylePromptText(track);
 
   if (stage === 'script') {
+    const writingRef = (project.brief.writingReference || '').trim();
+    const forbiddenBlock = track.style.forbidden.length
+      ? `\nقواعد وممنوعات الأسلوب (التزم بها حرفياً ولا تخالفها):\n${track.style.forbidden.map((f) => `- ${f}`).join('\n')}`
+      : '';
     const prompt = [
-      'أنت كاتب سيناريو فيديو قصير/متوسط باللغة العربية وفق المرجع التالي فقط.',
+      'أنت كاتب سيناريو فيديو باللغة العربية تعمل داخل خط إنتاج برمجي (بدون أي نموذج توليد صور).',
+      'التزم بدقة بمرجع الأسلوب البصري والمؤثرات والتوقيت والممنوعات التالية:',
       styleBrief,
+      forbiddenBlock,
+      writingRef
+        ? `\nمرجع أسلوب الكتابة المطلوب تقليده:\n${writingRef}`
+        : '',
       '',
       `الموضوع المطلوب: ${project.brief.topic || project.title}`,
       `المقاس: ${project.brief.aspectRatio} | المدة المستهدفة: ${project.brief.durationSec} ثانية`,
       `ملاحظات إضافية: ${project.brief.styleNotes || 'التزم بالأسلوب المرجعي بدقة'}`,
       '',
       'أرجع JSON صالحاً فقط يحتوي على:',
-      '{"titles":["عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5"],"script":"نص التعليق الصوتي الكامل مناسب للمدة وبدون حشو"}',
-    ].join('\n');
+      '{"titles":["عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5"],"script":"نص التعليق الصوتي الكامل مناسب للمدة وجاهز للتسجيل الصوتي مباشرة بدون حشو"}',
+    ].filter(Boolean).join('\n');
 
     const res = await invokeBrainPrompt({ role: 'planner', prompt, maxTokens: 1600 });
     if (!res.ok || !res.text) {

@@ -401,8 +401,23 @@ export interface StyleTrack {
   sourceType: 'builtin' | 'analyzed_video' | 'manual';
   createdAt: string;
   updatedAt: string;
+  requiredTools?: ToolId[];
+  codeOnlyNoImageGen?: boolean;
   referenceVideo?: ReferenceVideoAnalysis | null;
   style: ReferenceStyleSpec;
+}
+
+export interface SkillAnalysisReport {
+  fileName: string;
+  skillName: string;
+  requiresImageGenModel: boolean;
+  imageGenWarnings: string[];
+  requiredTools: ToolId[];
+  extractedRules: string[];
+  extractedForbidden: string[];
+  extractedPalette: StylePaletteColor[];
+  rawExcerpt: string;
+  suggestedTrack: Omit<StyleTrack, 'id' | 'createdAt' | 'updatedAt'>;
 }
 
 export type VideoStageId = 'brief' | 'script' | 'voice' | 'words' | 'plan';
@@ -412,6 +427,7 @@ export interface VideoBriefData {
   aspectRatio: '16:9' | '9:16';
   durationSec: number;
   styleNotes: string;
+  writingReference?: string;
 }
 
 export interface VideoWordItem {

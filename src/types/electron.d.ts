@@ -31,6 +31,7 @@ export type {
   ReferenceStyleSpec,
   ReferenceVideoAnalysis,
   ScanProgressEvent,
+  SkillAnalysisReport,
   StartupVersionNotice,
   StudioStoreSnapshot,
   StyleBackgroundRef,

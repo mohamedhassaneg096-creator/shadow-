@@ -1,5 +1,5 @@
 import { app } from 'electron';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -109,6 +109,7 @@ interface ApplyManifest {
   nodeExe: string | null;
   relaunchExe: string;
   relaunchArgs: string[];
+  logFile: string;
 }
 
 interface StagedCacheMeta {
@@ -650,6 +651,23 @@ export async function checkGitHubDeltaUpdate(
     }
 
     const pkgCheck = inspectPackageJsonChanges(readLocalPackageJsonRaw(appRoot), remotePkgRaw);
+    const hasCodeChanges = diff.items.some(
+      (item) =>
+        item.path.startsWith('src/') ||
+        item.path.startsWith('electron/') ||
+        item.path === 'index.html' ||
+        item.path === 'vite.config.ts'
+    );
+    const missingBuilderInPackaged =
+      app.isPackaged &&
+      (!fs.existsSync(path.join(appRoot, 'node_modules', 'vite', 'bin', 'vite.js')) ||
+        !fs.existsSync(path.join(appRoot, 'scripts', 'build-electron.mjs')));
+    const extraReasons = [...pkgCheck.reasons];
+    if (missingBuilderInPackaged && hasCodeChanges) {
+      extraReasons.push(
+        'النسخة المثبتة (EXE) لا تحتوي أدوات إعادة البناء المحلية (vite/esbuild) لتحديث الواجهة بعد تنزيل ملفات src/electron — حمّل المثبت الكامل أو شغّل التطبيق عبر run.bat من مجلد المصدر.'
+      );
+    }
 
     return {
       checkedAt,
@@ -665,8 +683,8 @@ export async function checkGitHubDeltaUpdate(
       removedCount: diff.removedCount,
       estimatedDownloadBytes: diff.estimatedDownloadBytes,
       items: diff.items,
-      requiresFullInstaller: pkgCheck.requiresFullInstaller,
-      fullInstallerReasons: pkgCheck.reasons,
+      requiresFullInstaller: pkgCheck.requiresFullInstaller || (missingBuilderInPackaged && hasCodeChanges),
+      fullInstallerReasons: extraReasons,
       truncatedTree: Boolean(treeData.truncated),
       error: null,
     };
@@ -1022,39 +1040,61 @@ if ($m.source -eq 'manual_rollback' -or $m.source -eq 'auto_rollback') {
   }
 }
 
+function Write-UpdateLog([string]$msg) {
+  try {
+    if ($m.logFile) {
+      $logDir = Split-Path -Parent $m.logFile
+      if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+      Add-Content -LiteralPath $m.logFile -Value ("[" + (Get-Date -Format 'o') + "] " + $msg) -Encoding UTF8
+    }
+  } catch {}
+}
+
+$env:ELECTRON_RUN_AS_NODE = ''
+Write-UpdateLog ("Starting update " + $m.fromVersion + " -> " + $m.toVersion + " | appRoot=" + $m.appRoot)
+
 function Relaunch-App([string]$exe, $argsList, [switch]$PassThru) {
   $arr = @($argsList | Where-Object { $_ -ne $null -and $_ -ne '' })
+  Write-UpdateLog ("Relaunching: " + $exe + " args=" + ($arr -join ' ') + " cwd=" + $m.appRoot)
   if ($arr.Count -gt 0) {
-    if ($PassThru) { return Start-Process -FilePath $exe -ArgumentList $arr -PassThru }
-    Start-Process -FilePath $exe -ArgumentList $arr | Out-Null
+    if ($PassThru) { return Start-Process -FilePath $exe -ArgumentList $arr -WorkingDirectory $m.appRoot -PassThru }
+    Start-Process -FilePath $exe -ArgumentList $arr -WorkingDirectory $m.appRoot | Out-Null
   } else {
-    if ($PassThru) { return Start-Process -FilePath $exe -PassThru }
-    Start-Process -FilePath $exe | Out-Null
+    if ($PassThru) { return Start-Process -FilePath $exe -WorkingDirectory $m.appRoot -PassThru }
+    Start-Process -FilePath $exe -WorkingDirectory $m.appRoot | Out-Null
   }
 }
 
-# 4. Optional local rebuild if Electron/Vite sources changed and tooling exists locally
+# 4. Local rebuild if Electron/Vite sources changed and tooling exists locally
 $rebuildFailed = $false
-if ($m.needsRebuild -eq $true -and $m.nodeExe -and (Test-Path -LiteralPath $m.nodeExe)) {
+if ($m.needsRebuild -eq $true) {
   $viteBin = Join-Path $m.appRoot 'node_modules\\vite\\bin\\vite.js'
   $buildElectron = Join-Path $m.appRoot 'scripts\\build-electron.mjs'
-  if ((Test-Path -LiteralPath $viteBin) -and (Test-Path -LiteralPath $buildElectron)) {
+  if ($m.nodeExe -and (Test-Path -LiteralPath $m.nodeExe) -and (Test-Path -LiteralPath $viteBin) -and (Test-Path -LiteralPath $buildElectron)) {
     Push-Location $m.appRoot
     try {
-      $pVite = Start-Process -FilePath $m.nodeExe -ArgumentList @($viteBin, 'build') -NoNewWindow -Wait -PassThru
-      $pElec = Start-Process -FilePath $m.nodeExe -ArgumentList @($buildElectron) -NoNewWindow -Wait -PassThru
+      Write-UpdateLog ("Running vite build with " + $m.nodeExe)
+      $pVite = Start-Process -FilePath $m.nodeExe -ArgumentList @(('"' + $viteBin + '"'), 'build') -WorkingDirectory $m.appRoot -NoNewWindow -Wait -PassThru
+      Write-UpdateLog ("vite build exit=" + $pVite.ExitCode)
+      $pElec = Start-Process -FilePath $m.nodeExe -ArgumentList @(('"' + $buildElectron + '"')) -WorkingDirectory $m.appRoot -NoNewWindow -Wait -PassThru
+      Write-UpdateLog ("build-electron exit=" + $pElec.ExitCode)
       if ($pVite.ExitCode -ne 0 -or $pElec.ExitCode -ne 0) { $rebuildFailed = $true }
     } catch {
+      Write-UpdateLog ("Rebuild exception: " + $_.Exception.Message)
       $rebuildFailed = $true
     } finally {
       Pop-Location
     }
+  } else {
+    Write-UpdateLog "Rebuild skipped: node/vite/build-electron not found"
+    $rebuildFailed = $true
   }
 }
 
 if ($rebuildFailed) {
+  Write-UpdateLog "Rebuild failed — restoring backup"
   Restore-FromBackup $backupFilesDir $m.appRoot @($m.addedFiles) @($m.modifiedFiles) @($m.removedFiles)
-  $notice = @{ message = 'فشل إعادة بناء ملفات التحديث — تم التراجع تلقائياً للإصدار السابق.' } | ConvertTo-Json
+  $notice = @{ message = 'فشل إعادة بناء ملفات التحديث — تم التراجع تلقائياً للإصدار السابق. راجع delta-update.log' } | ConvertTo-Json
   Set-Content -LiteralPath $m.rollbackNoticeFile -Value $notice -Encoding UTF8
   if (Test-Path -LiteralPath $m.pendingFile) { Remove-Item -LiteralPath $m.pendingFile -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $m.stagingDir) { Remove-Item -LiteralPath $m.stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1083,21 +1123,24 @@ if ($m.source -ne 'manual_rollback' -and $m.source -ne 'auto_rollback') {
   if (Test-Path -LiteralPath $m.pendingFile) { Remove-Item -LiteralPath $m.pendingFile -Force -ErrorAction SilentlyContinue }
 }
 
-# 5. Relaunch app and verify clean boot (auto-rollback if app crashes early)
+# 5. Relaunch app and verify clean boot (auto-rollback only if app crashes with non-zero exit)
 $child = Relaunch-App $m.relaunchExe $m.relaunchArgs -PassThru
 if ($m.source -ne 'manual_rollback' -and $m.source -ne 'auto_rollback') {
   $healthy = $false
-  for ($w = 0; $w -lt 40; $w++) {
+  for ($w = 0; $w -lt 120; $w++) {
     Start-Sleep -Milliseconds 500
     if (Test-Path -LiteralPath $m.healthyFile) {
       $healthy = $true
+      Write-UpdateLog "Healthy boot confirmed!"
       break
     }
     if ($child -and $child.HasExited -and $child.ExitCode -ne 0) {
+      Write-UpdateLog ("Child exited early with code=" + $child.ExitCode)
       break
     }
   }
-  if (-not $healthy -and $child -and $child.HasExited) {
+  if (-not $healthy -and $child -and $child.HasExited -and $child.ExitCode -ne 0) {
+    Write-UpdateLog "Auto-rollback triggered after early crash"
     Restore-FromBackup $backupFilesDir $m.appRoot @($m.addedFiles) @($m.modifiedFiles) @($m.removedFiles)
     $notice = @{ message = 'تعذر إقلاع التحديث الجديد — تم التراجع تلقائياً إلى الإصدار السابق.' } | ConvertTo-Json
     Set-Content -LiteralPath $m.rollbackNoticeFile -Value $notice -Encoding UTF8
@@ -1259,14 +1302,42 @@ run();
 }
 
 function findLocalNodeExe(): string | null {
+  try {
+    const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
+    const out = execFileSync(cmd, ['node'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    });
+    const first = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l && fs.existsSync(l));
+    if (first) return first;
+  } catch {
+    // fallback to known paths
+  }
+  const localAppData = process.env.LOCALAPPDATA || '';
   const candidates =
     process.platform === 'win32'
-      ? ['C:\\Program Files\\nodejs\\node.exe', 'node.exe']
-      : ['/usr/local/bin/node', '/usr/bin/node', process.execPath.endsWith('node') ? process.execPath : ''];
+      ? [
+          'C:\\Program Files\\nodejs\\node.exe',
+          'C:\\Program Files (x86)\\nodejs\\node.exe',
+          localAppData ? path.join(localAppData, 'Programs', 'nodejs', 'node.exe') : '',
+        ]
+      : [
+          '/usr/local/bin/node',
+          '/usr/bin/node',
+          process.execPath.endsWith('node') ? process.execPath : '',
+        ];
   for (const c of candidates) {
     if (c && fs.existsSync(c)) return c;
   }
   return null;
+}
+
+function getUpdateLogFilePath(): string {
+  return path.resolve(app.getPath('userData'), 'logs', 'delta-update.log');
 }
 
 function spawnDetachedHelper(manifest: ApplyManifest): { ok: boolean; error?: string } {
@@ -1334,7 +1405,18 @@ export function applyStagedUpdateAndRestart(
       p === 'vite.config.ts'
   );
 
-  const relaunchArgs = app.isPackaged ? [] : [appRoot];
+  const viteBin = path.join(appRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  const buildElec = path.join(appRoot, 'scripts', 'build-electron.mjs');
+  const nodeExe = findLocalNodeExe();
+  if (needsRebuild && (!nodeExe || !fs.existsSync(viteBin) || !fs.existsSync(buildElec))) {
+    return {
+      ok: false,
+      error:
+        'لا يمكن تطبيق التحديث الجزئي وإعادة البناء داخل هذه النسخة لأن أدوات البناء (Node.js / vite / build-electron.mjs) غير متوفرة في مجلد التطبيق. حمّل المثبت الكامل أو شغّل التطبيق عبر run.bat من مجلد المصدر.',
+    };
+  }
+
+  const relaunchArgs = app.isPackaged ? [] : ['.'];
   const manifest: ApplyManifest = {
     updateId: stagingId,
     fromVersion: app.getVersion(),
@@ -1355,9 +1437,10 @@ export function applyStagedUpdateAndRestart(
     modifiedFiles: meta.modifiedFiles,
     removedFiles: meta.removedFiles,
     needsRebuild,
-    nodeExe: findLocalNodeExe(),
+    nodeExe,
     relaunchExe: process.execPath,
     relaunchArgs,
+    logFile: getUpdateLogFilePath(),
   };
 
   const spawned = spawnDetachedHelper(manifest);
@@ -1478,7 +1561,8 @@ export function rollbackToBackupAndRestart(
     needsRebuild,
     nodeExe: findLocalNodeExe(),
     relaunchExe: process.execPath,
-    relaunchArgs: app.isPackaged ? [] : [appRoot],
+    relaunchArgs: app.isPackaged ? [] : ['.'],
+    logFile: getUpdateLogFilePath(),
   };
 
   const spawned = spawnDetachedHelper(applyManifest);
@@ -1500,7 +1584,7 @@ export function checkPendingBootRecovery(onBeforeQuit: () => void): {
     try {
       const pend = JSON.parse(fs.readFileSync(pendingPath, 'utf8')) as PendingUpdateState;
       if (pend.status === 'verifying_boot') {
-        if (pend.bootAttempts >= 1 && pend.backupId) {
+        if (pend.bootAttempts >= 2 && pend.backupId) {
           const res = rollbackToBackupAndRestart(pend.backupId, 'auto_rollback', onBeforeQuit);
           if (res.ok) {
             return { triggeredAutoRollback: true, rollbackNotice: null };
