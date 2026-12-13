@@ -385,7 +385,7 @@ export function createPreviewAppSnapshot(): AppStateSnapshot {
       completed: 0,
       total: 0,
     },
-    appVersion: '1.4.0',
+    appVersion: '1.5.0',
     recommendedModelId: null,
     userDataPath: 'تخزين معاينة المتصفح (localStorage)',
   };
@@ -478,7 +478,14 @@ export function savePreviewBrainProfile(
   } else {
     profiles.push(profile);
   }
-  return persistPreviewBrains({ ...current, profiles });
+  const roles: BrainRoleSelection = {
+    planner:
+      current.roles.planner && profiles.some((p) => `api:${p.id}` === current.roles.planner)
+        ? current.roles.planner
+        : `api:${nowId}`,
+    reviewer: current.roles.reviewer,
+  };
+  return persistPreviewBrains({ ...current, profiles, roles });
 }
 
 export function deletePreviewBrainProfile(
@@ -486,8 +493,9 @@ export function deletePreviewBrainProfile(
   id: string
 ): BrainsSnapshot {
   const profiles = current.profiles.filter((p) => p.id !== id);
+  const nextFallbackPlanner = profiles.length > 0 ? `api:${profiles[0].id}` : null;
   const roles: BrainRoleSelection = {
-    planner: current.roles.planner === `api:${id}` ? null : current.roles.planner,
+    planner: current.roles.planner === `api:${id}` ? nextFallbackPlanner : current.roles.planner,
     reviewer: current.roles.reviewer === `api:${id}` ? null : current.roles.reviewer,
   };
   return persistPreviewBrains({ ...current, profiles, roles });

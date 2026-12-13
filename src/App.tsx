@@ -712,7 +712,7 @@ export default function App() {
         checkedAt: new Date().toISOString(),
         repo: githubRepo,
         branch,
-        currentVersion: '1.4.0',
+        currentVersion: '1.5.0',
         remoteVersion: null,
         commitSha: null,
         treeSha: null,

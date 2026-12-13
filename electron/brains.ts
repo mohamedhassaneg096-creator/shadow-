@@ -158,6 +158,127 @@ function inferProviderFromUrl(rawUrl: string): BrainProvider {
   return 'openai_compatible';
 }
 
+function isPlannerActive(
+  planner: string | null,
+  profiles: BrainProfileStored[],
+  mcpState: McpServerState
+): boolean {
+  if (!planner) return false;
+  if (planner.startsWith('api:')) {
+    const p = profiles.find((x) => x.id === planner.slice(4));
+    return Boolean(p && p.testResult?.ok);
+  }
+  if (planner.startsWith('agent:')) {
+    const a = mcpState.agents.find((x) => x.id === planner.slice(6));
+    return Boolean(a && a.connected);
+  }
+  return false;
+}
+
+function isReviewerActive(
+  reviewer: string | null,
+  profiles: BrainProfileStored[],
+  mcpState: McpServerState
+): boolean {
+  if (!reviewer) return false;
+  if (reviewer.startsWith('api:')) {
+    const p = profiles.find((x) => x.id === reviewer.slice(4));
+    return Boolean(p && p.testResult?.ok && p.testResult.canSeeImages);
+  }
+  if (reviewer.startsWith('agent:')) {
+    const a = mcpState.agents.find((x) => x.id === reviewer.slice(6));
+    return Boolean(a && a.connected && a.supportsVision);
+  }
+  return false;
+}
+
+function applyAutoBindRoles(
+  store: BrainsStoreFile,
+  mcpState: McpServerState,
+  preferredApiId?: string
+): boolean {
+  let changed = false;
+
+  if (!isPlannerActive(store.roles.planner, store.profiles, mcpState)) {
+    const preferredApi = preferredApiId
+      ? store.profiles.find((p) => p.id === preferredApiId)
+      : undefined;
+    const workingPreferredApi = preferredApi?.testResult?.ok ? preferredApi : undefined;
+    const workingApi = store.profiles.find((p) => p.testResult?.ok);
+    const connectedAgent = mcpState.agents.find((a) => a.connected);
+
+    const currentPlannerExists = Boolean(
+      store.roles.planner &&
+        ((store.roles.planner.startsWith('api:') &&
+          store.profiles.some((p) => `api:${p.id}` === store.roles.planner)) ||
+          (store.roles.planner.startsWith('agent:') &&
+            mcpState.agents.some((a) => `agent:${a.id}` === store.roles.planner)))
+    );
+
+    let nextPlanner: string | null = null;
+    if (workingPreferredApi) {
+      nextPlanner = `api:${workingPreferredApi.id}`;
+    } else if (connectedAgent) {
+      nextPlanner = `agent:${connectedAgent.id}`;
+    } else if (workingApi) {
+      nextPlanner = `api:${workingApi.id}`;
+    } else if (preferredApi && !currentPlannerExists) {
+      nextPlanner = `api:${preferredApi.id}`;
+    } else if (!currentPlannerExists && store.profiles.length > 0) {
+      nextPlanner = `api:${store.profiles[0].id}`;
+    }
+
+    if (nextPlanner && nextPlanner !== store.roles.planner) {
+      store.roles.planner = nextPlanner;
+      changed = true;
+    }
+  }
+
+  if (!isReviewerActive(store.roles.reviewer, store.profiles, mcpState)) {
+    const preferredVisionApi = preferredApiId
+      ? store.profiles.find(
+          (p) => p.id === preferredApiId && p.testResult?.ok && p.testResult.canSeeImages
+        )
+      : undefined;
+    const visionApi = store.profiles.find((p) => p.testResult?.ok && p.testResult.canSeeImages);
+    const visionAgent = mcpState.agents.find((a) => a.connected && a.supportsVision);
+
+    const nextReviewer = preferredVisionApi
+      ? `api:${preferredVisionApi.id}`
+      : visionAgent
+        ? `agent:${visionAgent.id}`
+        : visionApi
+          ? `api:${visionApi.id}`
+          : null;
+
+    if (nextReviewer && nextReviewer !== store.roles.reviewer) {
+      store.roles.reviewer = nextReviewer;
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+export function syncAutoBoundBrainRoles(mcpState: McpServerState): {
+  changed: boolean;
+  snapshot: BrainsSnapshot;
+} {
+  const store = loadStore();
+  const changed = applyAutoBindRoles(store, mcpState);
+  if (changed) {
+    saveStore(store);
+  }
+  return {
+    changed,
+    snapshot: {
+      profiles: store.profiles.map(toPublicProfile),
+      roles: store.roles,
+      mcp: mcpState,
+    },
+  };
+}
+
 export function upsertBrainProfile(
   input: BrainProfileInput,
   mcpState: McpServerState
@@ -182,8 +303,10 @@ export function upsertBrainProfile(
     ? store.profiles.findIndex((p) => p.id === input.id)
     : -1;
 
+  let savedProfileId: string;
   if (existingIdx >= 0) {
     const prev = store.profiles[existingIdx];
+    savedProfileId = prev.id;
     let encryptedKey = prev.encryptedKey;
     if (input.clearKey) {
       encryptedKey = null;
@@ -212,6 +335,7 @@ export function upsertBrainProfile(
     }
   } else {
     const id = crypto.randomUUID();
+    savedProfileId = id;
     const encryptedKey =
       input.apiKey && input.apiKey.trim() ? encryptSecret(input.apiKey) : null;
     store.profiles.push({
@@ -225,6 +349,7 @@ export function upsertBrainProfile(
     });
   }
 
+  applyAutoBindRoles(store, mcpState, savedProfileId);
   saveStore(store);
   return {
     profiles: store.profiles.map(toPublicProfile),
@@ -238,6 +363,7 @@ export function removeBrainProfile(id: string, mcpState: McpServerState): Brains
   store.profiles = store.profiles.filter((p) => p.id !== id);
   if (store.roles.planner === `api:${id}`) store.roles.planner = null;
   if (store.roles.reviewer === `api:${id}`) store.roles.reviewer = null;
+  applyAutoBindRoles(store, mcpState);
   saveStore(store);
   return {
     profiles: store.profiles.map(toPublicProfile),
@@ -740,6 +866,7 @@ export async function testBrainProfileById(
     store.roles.reviewer = null;
   }
 
+  applyAutoBindRoles(store, mcpState, result.ok ? profile.id : undefined);
   saveStore(store);
 
   return {

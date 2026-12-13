@@ -242,8 +242,8 @@ export function BrainsView({
         <div className="space-y-1">
           <h2 className="text-base font-semibold text-slate-100">تعيين مهام العقول</h2>
           <p className="text-xs text-slate-400">
-            أنت تحدد يدوياً أي عقل يخطط وأي عقل يراجع. لا يوجد أي تبديل تلقائي، ولا يُسمح
-            بنموذج لا يرى الصور في المراجعة.
+            بمجرد ربط أي API ناجح أو اتصال أي Agent يتم حفظه وربطه تلقائياً كعقل نشط ليبدأ العمل فوراً،
+            ويمكنك تغييره يدوياً في أي وقت. لا يُسمح بنموذج لا يرى الصور في المراجعة.
           </p>
         </div>
 
@@ -499,6 +499,16 @@ export function BrainsView({
             {brains.profiles.map((profile) => {
               const isTesting = testingId === profile.id;
               const tr = profile.testResult;
+              const isActivePlanner = brains.roles.planner === `api:${profile.id}`;
+              const isActiveReviewer = brains.roles.reviewer === `api:${profile.id}`;
+              const activeRoleText =
+                isActivePlanner && isActiveReviewer
+                  ? 'محفوظ كعقل نشط (تخطيط + مراجعة)'
+                  : isActivePlanner
+                    ? 'محفوظ كعقل نشط (تخطيط)'
+                    : isActiveReviewer
+                      ? 'محفوظ كعقل نشط (مراجعة)'
+                      : null;
 
               return (
                 <div key={profile.id} className="p-5 space-y-3">
@@ -563,6 +573,14 @@ export function BrainsView({
                     {!tr ? (
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                         <span>لسه متفحصش</span>
+                        {activeRoleText && (
+                          <>
+                            <span className="text-slate-700" aria-hidden="true">
+                              |
+                            </span>
+                            <span className="text-blue-300 font-medium">{activeRoleText}</span>
+                          </>
+                        )}
                         {!isDesktop && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -588,6 +606,14 @@ export function BrainsView({
                           |
                         </span>
                         <span className="text-slate-400 tabular-nums">{tr.latencyMs} ms</span>
+                        {activeRoleText && (
+                          <>
+                            <span className="text-slate-700" aria-hidden="true">
+                              |
+                            </span>
+                            <span className="text-blue-300 font-medium">{activeRoleText}</span>
+                          </>
+                        )}
                       </div>
                     ) : (
                       <div className="space-y-1.5">
@@ -716,13 +742,23 @@ export function BrainsView({
         <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-[#0B0F17]">
           {brains.mcp.agents.map((agent) => {
             const isCopied = copiedAgentId === agent.id;
+            const isActivePlanner = brains.roles.planner === `agent:${agent.id}`;
+            const isActiveReviewer = brains.roles.reviewer === `agent:${agent.id}`;
+            const agentRoleText =
+              isActivePlanner && isActiveReviewer
+                ? 'محفوظ كعقل نشط (تخطيط + مراجعة)'
+                : isActivePlanner
+                  ? 'محفوظ كعقل نشط (تخطيط)'
+                  : isActiveReviewer
+                    ? 'محفوظ كعقل نشط (مراجعة)'
+                    : null;
             return (
               <div
                 key={agent.id}
                 className="p-4 flex flex-wrap items-center justify-between gap-4"
               >
                 <div className="space-y-1">
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     <Plug className="w-4 h-4 text-slate-500 shrink-0" />
                     <span className="text-sm font-semibold text-slate-100">
                       {agent.name}
@@ -734,6 +770,14 @@ export function BrainsView({
                       </span>
                     ) : (
                       <span className="text-xs text-slate-500">غير متصل</span>
+                    )}
+                    {agentRoleText && (
+                      <>
+                        <span className="text-slate-700" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-xs font-medium text-blue-300">{agentRoleText}</span>
+                      </>
                     )}
                   </div>
 

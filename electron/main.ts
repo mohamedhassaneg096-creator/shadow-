@@ -7,6 +7,7 @@ import {
   getMcpCredentials,
   regenerateMcpTokenInStore,
   removeBrainProfile,
+  syncAutoBoundBrainRoles,
   testBrainProfileById,
   upsertBrainProfile,
 } from './brains';
@@ -304,7 +305,13 @@ async function startMcpServer(): Promise<void> {
       broadcastStudioUpdated(next);
       return next;
     },
-    onStateChanged: (state) => broadcastMcpUpdated(state),
+    onStateChanged: (state) => {
+      broadcastMcpUpdated(state);
+      const { changed, snapshot } = syncAutoBoundBrainRoles(state);
+      if (changed) {
+        broadcastBrainsUpdated(snapshot);
+      }
+    },
   });
   await mcpServer.start();
 }
@@ -540,7 +547,9 @@ function registerIpcHandlers(): void {
   // --- Phase A: Brains & MCP IPC Handlers ---
 
   ipcMain.handle('brains:get-state', async () => {
-    return getBrainsSnapshot(getCurrentMcpState());
+    const mcpState = getCurrentMcpState();
+    const { snapshot } = syncAutoBoundBrainRoles(mcpState);
+    return snapshot;
   });
 
   ipcMain.handle('brains:save-profile', async (_event, input: BrainProfileInput) => {
