@@ -420,7 +420,7 @@ export interface SkillAnalysisReport {
   suggestedTrack: Omit<StyleTrack, 'id' | 'createdAt' | 'updatedAt'>;
 }
 
-export type VideoStageId = 'brief' | 'script' | 'voice' | 'words' | 'plan';
+export type VideoStageId = 'brief' | 'script' | 'voice' | 'words' | 'plan' | 'render';
 
 export interface VideoBriefData {
   topic: string;
@@ -458,6 +458,7 @@ export interface VideoProductionProject {
   updatedAt: string;
   currentStage: VideoStageId;
   brief: VideoBriefData;
+  ideaSuggestions?: string[];
   scriptText: string;
   titleSuggestions: string[];
   selectedTitle: string;
@@ -467,6 +468,10 @@ export interface VideoProductionProject {
   words: VideoWordItem[];
   scenes: VideoScenePlanItem[];
   planApproved: boolean;
+  outputHtmlPath?: string | null;
+  outputMp4Path?: string | null;
+  outputSrtPath?: string | null;
+  lastRenderedAt?: string | null;
   lastBrainOutputNote: string | null;
 }
 
@@ -523,6 +528,8 @@ export interface ElectronAPI {
     name: string;
     description: string;
     sourceType?: StyleTrack['sourceType'];
+    requiredTools?: StyleTrack['requiredTools'];
+    codeOnlyNoImageGen?: boolean;
     referenceVideo?: ReferenceVideoAnalysis | null;
     style: ReferenceStyleSpec;
   }) => Promise<StudioStoreSnapshot>;
@@ -542,6 +549,7 @@ export interface ElectronAPI {
     topic: string;
     durationSec?: number;
     aspectRatio?: '16:9' | '9:16';
+    writingReference?: string;
   }) => Promise<StudioStoreSnapshot>;
   updateVideoProject: (
     projectId: string,
@@ -552,8 +560,26 @@ export interface ElectronAPI {
   exportProjectScriptText: (projectId: string) => Promise<{ ok: boolean; filePath?: string }>;
   generateProjectStageWithBrain: (
     projectId: string,
-    stage: 'script' | 'plan'
+    stage: 'ideas' | 'titles' | 'script' | 'plan'
   ) => Promise<{ ok: boolean; error?: string; snapshot: StudioStoreSnapshot }>;
+  exportProjectVideoBundle: (
+    projectId: string
+  ) => Promise<{
+    ok: boolean;
+    htmlPath?: string;
+    srtPath?: string;
+    outputDir?: string;
+    error?: string;
+    snapshot?: StudioStoreSnapshot;
+  }>;
+  renderProjectVideoMp4: (
+    projectId: string
+  ) => Promise<{
+    ok: boolean;
+    mp4Path?: string;
+    error?: string;
+    snapshot?: StudioStoreSnapshot;
+  }>;
   onStudioUpdated: (callback: (snapshot: StudioStoreSnapshot) => void) => () => void;
 
   // GitHub Release Updates (Full .exe Fallback)

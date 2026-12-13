@@ -1386,6 +1386,14 @@ export function applyStagedUpdateAndRestart(
   }
 
   const appRoot = getAppRootDir();
+  if (/\.asar(?:[\\/]|$)/i.test(appRoot)) {
+    return {
+      ok: false,
+      error:
+        'لا يمكن تطبيق تحديث ملفات جزئي داخل أرشيف app.asar للقراءة فقط (خطأ EEXIST). استخدم المثبّت الكامل أو شغّل التطبيق من مجلد المصدر عبر run.bat.',
+    };
+  }
+
   const backupsRoot = getBackupsRootDir();
   const stagingDir = path.resolve(getStagingRootDir(), stagingId);
   if (!fs.existsSync(meta.payloadDir)) {
@@ -1517,6 +1525,13 @@ export function rollbackToBackupAndRestart(
 
   const meta = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as BackupManifest;
   const appRoot = getAppRootDir();
+  if (/\.asar(?:[\\/]|$)/i.test(appRoot)) {
+    return {
+      ok: false,
+      error:
+        'لا يمكن تنفيذ الاسترجاع الجزئي داخل أرشيف app.asar للقراءة فقط. استخدم المثبّت الكامل.',
+    };
+  }
   const stagingDir = path.resolve(getStagingRootDir(), `rollback-${Date.now()}`);
   fs.mkdirSync(stagingDir, { recursive: true });
 

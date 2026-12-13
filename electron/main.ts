@@ -49,8 +49,10 @@ import {
   createVideoProjectInTrack,
   deleteStyleTrack,
   deleteVideoProjectFromStore,
+  exportProjectVideoBundleOnDisk,
   generateProjectStageWithBrain,
   getStudioSnapshot,
+  renderProjectVideoMp4WithFfmpeg,
   setStudioSelection,
   updateVideoProjectInStore,
   upsertStyleTrack,
@@ -655,6 +657,8 @@ function registerIpcHandlers(): void {
         name: string;
         description: string;
         sourceType?: StyleTrack['sourceType'];
+        requiredTools?: StyleTrack['requiredTools'];
+        codeOnlyNoImageGen?: boolean;
         referenceVideo?: ReferenceVideoAnalysis | null;
         style: ReferenceStyleSpec;
       }
@@ -710,6 +714,7 @@ function registerIpcHandlers(): void {
         topic: string;
         durationSec?: number;
         aspectRatio?: '16:9' | '9:16';
+        writingReference?: string;
       }
     ) => {
       const next = createVideoProjectInTrack(input);
@@ -775,7 +780,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'studio:generate-stage',
-    async (_event, projectId: string, stage: 'script' | 'plan') => {
+    async (_event, projectId: string, stage: 'ideas' | 'titles' | 'script' | 'plan') => {
       const res = await generateProjectStageWithBrain(projectId, stage);
       if (res.ok) {
         broadcastStudioUpdated(res.snapshot);
@@ -783,6 +788,22 @@ function registerIpcHandlers(): void {
       return res;
     }
   );
+
+  ipcMain.handle('studio:export-video-bundle', async (_event, projectId: string) => {
+    const res = exportProjectVideoBundleOnDisk(projectId);
+    if (res.ok && res.snapshot) {
+      broadcastStudioUpdated(res.snapshot);
+    }
+    return res;
+  });
+
+  ipcMain.handle('studio:render-video-mp4', async (_event, projectId: string) => {
+    const res = await renderProjectVideoMp4WithFfmpeg(projectId, cachedTools);
+    if (res.snapshot) {
+      broadcastStudioUpdated(res.snapshot);
+    }
+    return res;
+  });
 
   // --- GitHub Updates ---
 

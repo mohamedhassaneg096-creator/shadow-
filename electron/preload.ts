@@ -125,6 +125,8 @@ const electronAPI: ElectronAPI = {
     name: string;
     description: string;
     sourceType?: StyleTrack['sourceType'];
+    requiredTools?: StyleTrack['requiredTools'];
+    codeOnlyNoImageGen?: boolean;
     referenceVideo?: ReferenceVideoAnalysis | null;
     style: ReferenceStyleSpec;
   }) => ipcRenderer.invoke('studio:save-track', track) as Promise<StudioStoreSnapshot>,
@@ -147,6 +149,7 @@ const electronAPI: ElectronAPI = {
     topic: string;
     durationSec?: number;
     aspectRatio?: '16:9' | '9:16';
+    writingReference?: string;
   }) => ipcRenderer.invoke('studio:create-project', input) as Promise<StudioStoreSnapshot>,
   updateVideoProject: (projectId: string, patch: Partial<VideoProductionProject>) =>
     ipcRenderer.invoke('studio:update-project', projectId, patch) as Promise<StudioStoreSnapshot>,
@@ -159,11 +162,30 @@ const electronAPI: ElectronAPI = {
       ok: boolean;
       filePath?: string;
     }>,
-  generateProjectStageWithBrain: (projectId: string, stage: 'script' | 'plan') =>
+  generateProjectStageWithBrain: (
+    projectId: string,
+    stage: 'ideas' | 'titles' | 'script' | 'plan'
+  ) =>
     ipcRenderer.invoke('studio:generate-stage', projectId, stage) as Promise<{
       ok: boolean;
       error?: string;
       snapshot: StudioStoreSnapshot;
+    }>,
+  exportProjectVideoBundle: (projectId: string) =>
+    ipcRenderer.invoke('studio:export-video-bundle', projectId) as Promise<{
+      ok: boolean;
+      htmlPath?: string;
+      srtPath?: string;
+      outputDir?: string;
+      error?: string;
+      snapshot?: StudioStoreSnapshot;
+    }>,
+  renderProjectVideoMp4: (projectId: string) =>
+    ipcRenderer.invoke('studio:render-video-mp4', projectId) as Promise<{
+      ok: boolean;
+      mp4Path?: string;
+      error?: string;
+      snapshot?: StudioStoreSnapshot;
     }>,
   onStudioUpdated: (callback: (snapshot: StudioStoreSnapshot) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: StudioStoreSnapshot) => {

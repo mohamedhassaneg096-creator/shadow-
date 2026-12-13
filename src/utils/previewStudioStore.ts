@@ -162,6 +162,7 @@ export function createPreviewVideoProject(
     topic: string;
     durationSec?: number;
     aspectRatio?: '16:9' | '9:16';
+    writingReference?: string;
   }
 ): StudioStoreSnapshot {
   const track = current.tracks.find((t) => t.id === input.trackId) || current.tracks[0];
@@ -179,7 +180,9 @@ export function createPreviewVideoProject(
       aspectRatio: input.aspectRatio ?? track.style.videoSpecs.aspectRatio,
       durationSec: Math.max(5, Math.min(3600, input.durationSec ?? 30)),
       styleNotes: track.description,
+      writingReference: input.writingReference?.trim() || '',
     },
+    ideaSuggestions: [],
     scriptText: '',
     titleSuggestions: [],
     selectedTitle: '',
@@ -189,6 +192,10 @@ export function createPreviewVideoProject(
     words: [],
     scenes: [],
     planApproved: false,
+    outputHtmlPath: null,
+    outputMp4Path: null,
+    outputSrtPath: null,
+    lastRenderedAt: null,
     lastBrainOutputNote: null,
   };
   return savePreviewStudio({
@@ -396,7 +403,7 @@ export function createPreviewAppSnapshot(): AppStateSnapshot {
       completed: 0,
       total: 0,
     },
-    appVersion: '1.6.0',
+    appVersion: '1.7.0',
     recommendedModelId: null,
     userDataPath: 'تخزين معاينة المتصفح (localStorage)',
   };

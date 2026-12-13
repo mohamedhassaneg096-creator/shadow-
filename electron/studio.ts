@@ -6,6 +6,13 @@ import { invokeBrainPrompt } from './brains';
 import { buildStylePromptText, createBuiltinStyle1Track } from './builtinStyle1';
 import { BUILTIN_STYLE_2_ID, createBuiltinStyle2Track } from './builtinStyle2';
 import { runExecutable } from './execSafe';
+import {
+  buildDraftScenesFromScript,
+  buildEstimatedWordsFromScript,
+  buildSrtSubtitles,
+  buildStandaloneHtmlVideoPlayer,
+  getStyleAccentPalette,
+} from './videoRenderer';
 import type {
   ExtractedVideoFrame,
   ReferenceStyleSpec,
@@ -288,6 +295,7 @@ export function createVideoProjectInTrack(input: {
   topic: string;
   durationSec?: number;
   aspectRatio?: '16:9' | '9:16';
+  writingReference?: string;
 }): StudioStoreSnapshot {
   const store = loadStudioStore();
   const track = store.tracks.find((t) => t.id === input.trackId);
@@ -311,7 +319,9 @@ export function createVideoProjectInTrack(input: {
       aspectRatio: input.aspectRatio ?? track.style.videoSpecs.aspectRatio,
       durationSec: Math.max(5, Math.min(3600, input.durationSec ?? 30)),
       styleNotes: track.description,
+      writingReference: input.writingReference?.trim() || '',
     },
+    ideaSuggestions: [],
     scriptText: '',
     titleSuggestions: [],
     selectedTitle: '',
@@ -321,6 +331,10 @@ export function createVideoProjectInTrack(input: {
     words: [],
     scenes: [],
     planApproved: false,
+    outputHtmlPath: null,
+    outputMp4Path: null,
+    outputSrtPath: null,
+    lastRenderedAt: null,
     lastBrainOutputNote: null,
   };
 
@@ -637,7 +651,7 @@ export async function analyzeReferenceVideoFile(
 
 export async function generateProjectStageWithBrain(
   projectId: string,
-  stage: 'script' | 'plan'
+  stage: 'ideas' | 'titles' | 'script' | 'plan'
 ): Promise<{ ok: boolean; error?: string; snapshot: StudioStoreSnapshot }> {
   const store = loadStudioStore();
   const projectIdx = store.projects.findIndex((p) => p.id === projectId);
@@ -660,20 +674,120 @@ export async function generateProjectStageWithBrain(
   }
 
   const styleBrief = buildStylePromptText(track);
+  const writingRef = (project.brief.writingReference || '').trim();
+  const forbiddenBlock = track.style.forbidden.length
+    ? `\nقواعد وممنوعات الأسلوب (التزم بها حرفياً ولا تخالفها):\n${track.style.forbidden.map((f) => `- ${f}`).join('\n')}`
+    : '';
+
+  if (stage === 'ideas') {
+    const prompt = [
+      'أنت منتج أفكار فيديو إبداعي باللغة العربية.',
+      'اقترح 5 أفكار فيديوهات قوية ومناسبة تماماً لهذا الأسلوب البصري (بدون أي نموذج توليد صور):',
+      styleBrief,
+      forbiddenBlock,
+      writingRef ? `\nمرجع أسلوب الكتابة:\n${writingRef}` : '',
+      project.brief.topic ? `\nمجال أو فكرة مبدئية من المستخدم: ${project.brief.topic}` : '',
+      `المقاس: ${project.brief.aspectRatio} | المدة المستهدفة: ${project.brief.durationSec} ثانية`,
+      '',
+      'أرجع JSON صالحاً فقط بدون Markdown:',
+      '{"ideas":["فكرة 1 جذابة مع خطاف","فكرة 2","فكرة 3","فكرة 4","فكرة 5"]}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const res = await invokeBrainPrompt({ role: 'planner', prompt, maxTokens: 1000 });
+    if (!res.ok || !res.text) {
+      return {
+        ok: false,
+        error: res.error || 'فشل اقتراح الأفكار عبر العقل المخطط',
+        snapshot: getStudioSnapshot(),
+      };
+    }
+
+    let ideas: string[] = [];
+    const match = res.text.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        const parsed = JSON.parse(match[0]) as { ideas?: unknown };
+        if (Array.isArray(parsed.ideas)) {
+          ideas = parsed.ideas.map((x) => String(x).trim()).filter(Boolean).slice(0, 6);
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    if (ideas.length === 0) {
+      ideas = res.text
+        .split('\n')
+        .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+        .filter((l) => l.length > 8)
+        .slice(0, 5);
+    }
+
+    const updated = updateVideoProjectInStore(projectId, {
+      ideaSuggestions: ideas,
+      lastBrainOutputNote: `تم اقتراح ${ideas.length} أفكار بواسطة ${res.brainName} (${res.modelUsed})`,
+    });
+    return { ok: true, snapshot: updated };
+  }
+
+  if (stage === 'titles') {
+    const prompt = [
+      'اقترح 5 عناوين جذابة ومناسبة تماماً للسكربت والموضوع التاليين مع الالتزام بأسلوب المرجع:',
+      `الأسلوب: ${track.name}`,
+      `الموضوع: ${project.brief.topic || project.title}`,
+      project.scriptText ? `السكربت:\n${project.scriptText.slice(0, 1200)}` : '',
+      writingRef ? `مرجع أسلوب الكتابة:\n${writingRef}` : '',
+      'أرجع JSON صالحاً فقط:',
+      '{"titles":["عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5"]}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const res = await invokeBrainPrompt({ role: 'planner', prompt, maxTokens: 700 });
+    if (!res.ok || !res.text) {
+      return {
+        ok: false,
+        error: res.error || 'فشل اقتراح العناوين عبر العقل المخطط',
+        snapshot: getStudioSnapshot(),
+      };
+    }
+
+    let titles: string[] = [];
+    const match = res.text.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        const parsed = JSON.parse(match[0]) as { titles?: unknown };
+        if (Array.isArray(parsed.titles)) {
+          titles = parsed.titles.map((t) => String(t).trim()).filter(Boolean).slice(0, 5);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (titles.length === 0) {
+      return {
+        ok: false,
+        error: `لم يُرجع النموذج قائمة عناوين صالحة:\n${res.text.slice(0, 260)}`,
+        snapshot: getStudioSnapshot(),
+      };
+    }
+
+    const updated = updateVideoProjectInStore(projectId, {
+      titleSuggestions: titles,
+      selectedTitle: titles[0],
+      lastBrainOutputNote: `تم اقتراح ${titles.length} عناوين بواسطة ${res.brainName} (${res.modelUsed})`,
+    });
+    return { ok: true, snapshot: updated };
+  }
 
   if (stage === 'script') {
-    const writingRef = (project.brief.writingReference || '').trim();
-    const forbiddenBlock = track.style.forbidden.length
-      ? `\nقواعد وممنوعات الأسلوب (التزم بها حرفياً ولا تخالفها):\n${track.style.forbidden.map((f) => `- ${f}`).join('\n')}`
-      : '';
     const prompt = [
       'أنت كاتب سيناريو فيديو باللغة العربية تعمل داخل خط إنتاج برمجي (بدون أي نموذج توليد صور).',
       'التزم بدقة بمرجع الأسلوب البصري والمؤثرات والتوقيت والممنوعات التالية:',
       styleBrief,
       forbiddenBlock,
-      writingRef
-        ? `\nمرجع أسلوب الكتابة المطلوب تقليده:\n${writingRef}`
-        : '',
+      writingRef ? `\nمرجع أسلوب الكتابة المطلوب تقليده:\n${writingRef}` : '',
       '',
       `الموضوع المطلوب: ${project.brief.topic || project.title}`,
       `المقاس: ${project.brief.aspectRatio} | المدة المستهدفة: ${project.brief.durationSec} ثانية`,
@@ -681,7 +795,9 @@ export async function generateProjectStageWithBrain(
       '',
       'أرجع JSON صالحاً فقط يحتوي على:',
       '{"titles":["عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5"],"script":"نص التعليق الصوتي الكامل مناسب للمدة وجاهز للتسجيل الصوتي مباشرة بدون حشو"}',
-    ].filter(Boolean).join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const res = await invokeBrainPrompt({ role: 'planner', prompt, maxTokens: 1600 });
     if (!res.ok || !res.text) {
@@ -723,17 +839,23 @@ export async function generateProjectStageWithBrain(
 
   // Stage === 'plan'
   const prompt = [
-    'أنت مخرج ومخطط مشاهد (Scene Planner). التزم التزاماً صارماً بمرجع الأسلوب والخلفيات والشخصيات التالية:',
+    'أنت مخرج ومخطط مشاهد (Scene Planner) تعمل بالكود فقط بدون نماذج توليد صور.',
+    'التزم التزاماً صارماً بمرجع الأسلوب والخلفيات والشخصيات والممنوعات التالية:',
     styleBrief,
+    forbiddenBlock,
+    writingRef ? `\nمرجع أسلوب الكتابة:\n${writingRef}` : '',
     '',
     `الفيديو: ${project.selectedTitle || project.title}`,
     `الموضوع: ${project.brief.topic}`,
     `المدة: ${project.brief.durationSec} ثانية | المقاس: ${project.brief.aspectRatio}`,
+    `عدد الكلمات الموقّتة المتاحة: ${project.words.length}`,
     `السكربت المعتمد:\n${project.scriptText || '(لم يُكتب سكربت بعد — قسّم الفكرة لمشاهد متسلسلة)'}`,
     '',
     'أرجع JSON صالحاً فقط بشكل مصفوفة داخل كائن:',
     '{"scenes":[{"sceneNumber":1,"startSec":0,"endSec":2.5,"backgroundId":"bg_modern_city","backgroundTitle":"اسم الخلفية","characters":["الراوي"],"props":"عناصر المشهد","spokenText":"الجملة المنطوقة","captionText":"سطر الترجمة المختصر","motionAndTransition":"الحركة والانتقال","sfx":"المؤثر الصوتي"}]}',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const res = await invokeBrainPrompt({ role: 'planner', prompt, maxTokens: 2500 });
   if (!res.ok || !res.text) {
@@ -785,4 +907,171 @@ export async function generateProjectStageWithBrain(
   });
 
   return { ok: true, snapshot: updated };
+}
+
+export function exportProjectVideoBundleOnDisk(projectId: string): {
+  ok: boolean;
+  htmlPath?: string;
+  srtPath?: string;
+  outputDir?: string;
+  error?: string;
+  snapshot?: StudioStoreSnapshot;
+} {
+  const store = loadStudioStore();
+  const project = store.projects.find((p) => p.id === projectId);
+  if (!project) {
+    return { ok: false, error: 'مشروع الفيديو غير موجود' };
+  }
+  const track = store.tracks.find((t) => t.id === project.trackId);
+  if (!track) {
+    return { ok: false, error: 'مسار الأسلوب المرتبط غير موجود' };
+  }
+
+  try {
+    const safeId = sanitizeId(project.id, 'project');
+    const outputDir = resolveInsideStudio('projects', safeId, 'output');
+    fs.mkdirSync(outputDir, { recursive: true });
+
+    const wordsToUse =
+      project.words.length > 0
+        ? project.words
+        : buildEstimatedWordsFromScript(
+            project.scriptText || project.brief.topic,
+            project.brief.durationSec
+          );
+    const scenesToUse =
+      project.scenes.length > 0 ? project.scenes : buildDraftScenesFromScript(project, track);
+
+    const hydrated: VideoProductionProject = {
+      ...project,
+      words: wordsToUse,
+      scenes: scenesToUse,
+    };
+
+    const htmlPath = path.join(outputDir, 'video-player.html');
+    const srtPath = path.join(outputDir, 'subtitles.srt');
+    const manifestPath = path.join(outputDir, 'render-manifest.json');
+
+    fs.writeFileSync(htmlPath, buildStandaloneHtmlVideoPlayer(hydrated, track), 'utf8');
+    fs.writeFileSync(srtPath, buildSrtSubtitles(hydrated), 'utf8');
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          projectId: hydrated.id,
+          trackId: track.id,
+          trackName: track.name,
+          codeOnlyNoImageGen: true,
+          aspectRatio: hydrated.brief.aspectRatio,
+          resolution:
+            hydrated.brief.aspectRatio === '9:16' ? '1080x1920' : '1920x1080',
+          durationSec: hydrated.brief.durationSec,
+          voicePath: hydrated.voicePath,
+          scenesCount: scenesToUse.length,
+          wordsCount: wordsToUse.length,
+          exportedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const updated = updateVideoProjectInStore(projectId, {
+      words: wordsToUse,
+      scenes: scenesToUse,
+      outputHtmlPath: htmlPath,
+      outputSrtPath: srtPath,
+      lastRenderedAt: new Date().toISOString(),
+      lastBrainOutputNote: `تم إنشاء حزمة الفيديو التفاعلية (HTML + SRT + JSON) في مجلد output`,
+    });
+
+    return { ok: true, htmlPath, srtPath, outputDir, snapshot: updated };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذر تصدير حزمة الفيديو',
+    };
+  }
+}
+
+export async function renderProjectVideoMp4WithFfmpeg(
+  projectId: string,
+  toolsData: ToolsStoreData
+): Promise<{
+  ok: boolean;
+  mp4Path?: string;
+  error?: string;
+  snapshot?: StudioStoreSnapshot;
+}> {
+  const bundle = exportProjectVideoBundleOnDisk(projectId);
+  if (!bundle.ok || !bundle.outputDir) {
+    return { ok: false, error: bundle.error || 'تعذر تجهيز ملفات المشروع قبل التصيير' };
+  }
+
+  const store = loadStudioStore();
+  const project = store.projects.find((p) => p.id === projectId);
+  const track = project ? store.tracks.find((t) => t.id === project.trackId) : null;
+  if (!project || !track) {
+    return { ok: false, error: 'تعذر قراءة المشروع أو الأسلوب' };
+  }
+
+  if (toolsData.tools.ffmpeg?.status !== 'working' || !toolsData.tools.ffmpeg.path) {
+    return {
+      ok: false,
+      error: 'أداة FFmpeg غير جاهزة أو لم يتم فحصها بعد — افحصها أو ثبّتها من تبويب «فحص الأدوات».',
+      snapshot: getStudioSnapshot(),
+    };
+  }
+
+  if (!project.voicePath || !fs.existsSync(project.voicePath)) {
+    return {
+      ok: false,
+      error: 'أضف ملف التعليق الصوتي الحقيقي في المرحلة 4 (التعليق الصوتي) أولاً لتصدير ملف MP4.',
+      snapshot: getStudioSnapshot(),
+    };
+  }
+
+  const ffmpegBin = toolsData.tools.ffmpeg.path;
+  const mp4Path = path.join(bundle.outputDir, 'video.mp4');
+  const size = project.brief.aspectRatio === '9:16' ? '1080x1920' : '1280x720';
+  const palette = getStyleAccentPalette(track);
+  const bgHex = palette.canvas.replace('#', '0x');
+
+  const args = [
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    `color=c=${bgHex}:s=${size}:r=30`,
+    '-i',
+    project.voicePath,
+    '-shortest',
+    '-c:v',
+    'libx264',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '192k',
+    mp4Path,
+  ];
+
+  const res = await runExecutable(ffmpegBin, args, { timeoutMs: 120_000 });
+  if (!res.ok || !fs.existsSync(mp4Path)) {
+    return {
+      ok: false,
+      error: res.errorMessage || res.stderr || 'فشل إنشاء ملف MP4 عبر FFmpeg',
+      snapshot: getStudioSnapshot(),
+    };
+  }
+
+  const updated = updateVideoProjectInStore(projectId, {
+    outputMp4Path: mp4Path,
+    lastRenderedAt: new Date().toISOString(),
+    lastBrainOutputNote: 'تم تصيير ملف MP4 بالصوت الحقيقي وحفظ ملف الترجمة subtitles.srt',
+  });
+
+  return { ok: true, mp4Path, snapshot: updated };
 }

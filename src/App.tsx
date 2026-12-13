@@ -556,6 +556,7 @@ export default function App() {
     topic: string;
     durationSec?: number;
     aspectRatio?: '16:9' | '9:16';
+    writingReference?: string;
   }) => {
     if (!window.electronAPI) {
       setStudio((prev) => (prev ? createPreviewVideoProject(prev, input) : prev));
@@ -614,13 +615,13 @@ export default function App() {
 
   const handleGenerateProjectStageWithBrain = async (
     projectId: string,
-    stage: 'script' | 'plan'
+    stage: 'ideas' | 'titles' | 'script' | 'plan'
   ) => {
     if (!window.electronAPI) {
       return {
         ok: false,
         error:
-          'توليد السكربت وخطة المشاهد بالعقل يتطلب تشغيل نسخة سطح المكتب المثبتة حيث تُحفظ المفاتيح مشفرة ويعمل خادم MCP.',
+          'توليد الأفكار والعناوين والسكربت وخطة المشاهد بالـAPI يعمل في نسخة سطح المكتب المثبتة حيث تُحفظ المفاتيح مشفرة.',
       };
     }
     try {
@@ -630,6 +631,41 @@ export default function App() {
         logError('استوديو الفيديو', res.error);
       }
       return { ok: res.ok, error: res.error };
+    } catch (err) {
+      logError('استوديو الفيديو', err);
+      const classified = classifyError(err);
+      return { ok: false, error: `${classified.code}: ${classified.description}` };
+    }
+  };
+
+  const handleExportVideoBundle = async (projectId: string) => {
+    if (!window.electronAPI) {
+      return { ok: false, error: 'التصدير المباشر لمجلد output يعمل في النسخة المثبتة.' };
+    }
+    try {
+      const res = await window.electronAPI.exportProjectVideoBundle(projectId);
+      if (res.snapshot) setStudio(res.snapshot);
+      if (!res.ok && res.error) logError('استوديو الفيديو', res.error);
+      return { ok: res.ok, htmlPath: res.htmlPath, srtPath: res.srtPath, error: res.error };
+    } catch (err) {
+      logError('استوديو الفيديو', err);
+      const classified = classifyError(err);
+      return { ok: false, error: `${classified.code}: ${classified.description}` };
+    }
+  };
+
+  const handleRenderVideoMp4 = async (projectId: string) => {
+    if (!window.electronAPI) {
+      return {
+        ok: false,
+        error: 'تصيير ملف MP4 عبر FFmpeg يعمل في نسخة VideoStudio المثبتة على Windows فقط.',
+      };
+    }
+    try {
+      const res = await window.electronAPI.renderProjectVideoMp4(projectId);
+      if (res.snapshot) setStudio(res.snapshot);
+      if (!res.ok && res.error) logError('استوديو الفيديو', res.error);
+      return { ok: res.ok, mp4Path: res.mp4Path, error: res.error };
     } catch (err) {
       logError('استوديو الفيديو', err);
       const classified = classifyError(err);
@@ -714,7 +750,7 @@ export default function App() {
         checkedAt: new Date().toISOString(),
         repo: githubRepo,
         branch,
-        currentVersion: '1.6.0',
+        currentVersion: '1.7.0',
         remoteVersion: null,
         commitSha: null,
         treeSha: null,
@@ -893,7 +929,7 @@ export default function App() {
       />
 
       <main className="flex-1 overflow-y-auto px-8 py-7">
-        <div className="max-w-5xl mx-auto">
+        <div className="max-w-6xl mx-auto">
           {loadError ? (
             <div className="rounded-xl border border-red-500/30 bg-red-950/20 p-6 text-sm text-red-200">
               {loadError}
@@ -949,6 +985,8 @@ export default function App() {
               onPickVoiceFile={handlePickProjectVoiceFile}
               onExportScriptText={handleExportProjectScriptText}
               onGenerateStageWithBrain={handleGenerateProjectStageWithBrain}
+              onExportVideoBundle={handleExportVideoBundle}
+              onRenderVideoMp4={handleRenderVideoMp4}
             />
           ) : (
             <SettingsView
