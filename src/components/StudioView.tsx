@@ -69,11 +69,15 @@ interface StudioViewProps {
     durationSec?: number;
     aspectRatio?: '16:9' | '9:16';
     writingReference?: string;
-  }) => Promise<void>;
+  }) => Promise<string | null>;
   onUpdateProject: (projectId: string, patch: Partial<VideoProductionProject>) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onPickVoiceFile: (projectId: string) => Promise<void>;
   onExportScriptText: (projectId: string) => Promise<{ ok: boolean; filePath?: string }>;
+  onSuggestTopics: (
+    trackId: string,
+    hint?: string
+  ) => Promise<{ ok: boolean; topics: string[]; error?: string }>;
   onGenerateStageWithBrain: (
     projectId: string,
     stage: 'ideas' | 'titles' | 'script' | 'plan'
@@ -123,6 +127,7 @@ export function StudioView({
   onDeleteProject,
   onPickVoiceFile,
   onExportScriptText,
+  onSuggestTopics,
   onGenerateStageWithBrain,
   onExportVideoBundle,
   onRenderVideoMp4,
@@ -155,6 +160,11 @@ export function StudioView({
   const [trackSavedNotice, setTrackSavedNotice] = useState(false);
 
   // Project stage helpers
+  const [suggestingTopics, setSuggestingTopics] = useState(false);
+  const [suggestedTopics, setSuggestedTopics] = useState<string[]>([]);
+  const [topicHint, setTopicHint] = useState('');
+  const [topicError, setTopicError] = useState<string | null>(null);
+  const [autoRunningLabel, setAutoRunningLabel] = useState<string | null>(null);
   const [generatingStage, setGeneratingStage] = useState<
     'ideas' | 'titles' | 'script' | 'plan' | null
   >(null);
@@ -176,9 +186,11 @@ export function StudioView({
     if (activeTrack) {
       setNewProjRatio(activeTrack.style.videoSpecs.aspectRatio);
     }
+    setSuggestedTopics([]);
+    setTopicError(null);
     setStageError(null);
     setStageNotice(null);
-  }, [activeTrack]);
+  }, [activeTrack?.id]);
 
   useEffect(() => {
     if (activeProject) {
@@ -268,11 +280,14 @@ export function StudioView({
 
   const handleCreateProjectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newProjTitle.trim() && !newProjTopic.trim()) return;
+    if (!newProjTitle.trim() && !newProjTopic.trim()) {
+      setTopicError('اكتب فكرة أو اضغط «اقترح مواضيع» أولاً.');
+      return;
+    }
     await onCreateProject({
       trackId: activeTrack.id,
-      title: newProjTitle.trim() || newProjTopic.trim().slice(0, 40),
-      topic: newProjTopic.trim(),
+      title: newProjTitle.trim() || newProjTopic.trim().slice(0, 48),
+      topic: newProjTopic.trim() || newProjTitle.trim(),
       durationSec: newProjDuration,
       aspectRatio: newProjRatio,
       writingReference: newProjWritingRef.trim() || undefined,
@@ -282,6 +297,88 @@ export function StudioView({
     setNewProjWritingRef('');
     setNewProjectOpen(false);
     setSubTab('projects');
+  };
+
+  const handleSuggestTopicsClick = async (hintOverride?: string) => {
+    setTopicError(null);
+    setSuggestingTopics(true);
+    setSubTab('projects');
+    try {
+      const res = await onSuggestTopics(activeTrack.id, hintOverride ?? topicHint);
+      if (!res.ok) {
+        setTopicError(res.error || 'تعذر اقتراح المواضيع عبر الـAPI.');
+      } else {
+        setSuggestedTopics(res.topics);
+      }
+    } finally {
+      setSuggestingTopics(false);
+    }
+  };
+
+  const handleRunAutoPipelineForProject = async (projectId: string, needsTopic = false) => {
+    setStageError(null);
+    setStageNotice(null);
+    try {
+      if (needsTopic) {
+        setAutoRunningLabel('1/4 جاري اقتراح الفكرة...');
+        const ideasRes = await onGenerateStageWithBrain(projectId, 'ideas');
+        if (!ideasRes.ok) {
+          setStageError(ideasRes.error || 'توقف التشغيل التلقائي عند مرحلة اقتراح الفكرة.');
+          return;
+        }
+      }
+
+      setAutoRunningLabel('2/4 جاري كتابة السكربت والعناوين...');
+      const scriptRes = await onGenerateStageWithBrain(projectId, 'script');
+      if (!scriptRes.ok) {
+        setStageError(scriptRes.error || 'توقف التشغيل التلقائي عند مرحلة السكربت.');
+        return;
+      }
+
+      setAutoRunningLabel('3/4 جاري بناء خطة المشاهد...');
+      const planRes = await onGenerateStageWithBrain(projectId, 'plan');
+      if (!planRes.ok) {
+        setStageError(planRes.error || 'توقف التشغيل التلقائي عند مرحلة خطة المشاهد.');
+        return;
+      }
+
+      setAutoRunningLabel('4/4 جاري تجهيز الفيديو والتوقيت...');
+      if (isDesktop) {
+        const expRes = await onExportVideoBundle(projectId);
+        if (!expRes.ok) {
+          setStageError(expRes.error || 'تعذر إنشاء حزمة الفيديو التلقائية.');
+          return;
+        }
+      }
+      await onUpdateProject(projectId, {
+        scriptApproved: true,
+        planApproved: true,
+        currentStage: 'render',
+      });
+      setStageNotice(
+        'اكتمل التشغيل التلقائي بالكامل حتى مرحلة إنشاء الفيديو — خطوتك اليدوية الوحيدة الآن هي إضافة الصوت لو رغبت بتصدير MP4.'
+      );
+    } finally {
+      setAutoRunningLabel(null);
+    }
+  };
+
+  const handleCreateFromSuggestedTopic = async (topic: string, autoRun: boolean) => {
+    setTopicError(null);
+    const createdId = await onCreateProject({
+      trackId: activeTrack.id,
+      title: topic.slice(0, 48),
+      topic,
+      durationSec: newProjDuration,
+      aspectRatio: activeTrack.style.videoSpecs.aspectRatio,
+      writingReference: newProjWritingRef.trim() || undefined,
+    });
+    setSubTab('projects');
+    setNewProjectOpen(false);
+    setSuggestedTopics([]);
+    if (autoRun && createdId) {
+      await handleRunAutoPipelineForProject(createdId, false);
+    }
   };
 
   const handleRunBrainStage = async (
@@ -737,6 +834,20 @@ export function StudioView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={suggestingTopics}
+              onClick={() => void handleSuggestTopicsClick()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              {suggestingTopics ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>اقترح مواضيع بالـAPI</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleCopyPrompt()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
@@ -771,6 +882,72 @@ export function StudioView({
       {/* SUB-VIEW 1: Video Projects Queue + Full 7-Node Pipeline Network */}
       {subTab === 'projects' && (
         <div className="space-y-5">
+          {topicError && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-950/25 px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
+              <span>{topicError}</span>
+            </div>
+          )}
+
+          {suggestedTopics.length > 0 && (
+            <section className="rounded-xl border border-blue-500/40 bg-[#111827] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  مواضيع مقترحة لـ«{activeTrack.name}» ({suggestedTopics.length})
+                </h3>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={suggestingTopics}
+                    onClick={() => void handleSuggestTopicsClick()}
+                    className="text-xs text-blue-400 hover:text-blue-300 cursor-pointer"
+                  >
+                    اقترح غيرها
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSuggestedTopics([])}
+                    className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {suggestedTopics.map((topic, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3.5 space-y-3 flex flex-col justify-between"
+                  >
+                    <div className="text-xs text-slate-100 leading-relaxed">
+                      <span className="font-mono text-slate-500 ml-1.5">{idx + 1}.</span>
+                      {topic}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(autoRunningLabel)}
+                        onClick={() => void handleCreateFromSuggestedTopic(topic, true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>إنشاء وتشغيل تلقائي كامل</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(autoRunningLabel)}
+                        onClick={() => void handleCreateFromSuggestedTopic(topic, false)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs border border-slate-700/80 text-slate-200 hover:bg-slate-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                      >
+                        <span>إنشاء المشروع فقط</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
           {newProjectOpen && (
             <form
               onSubmit={(e) => void handleCreateProjectSubmit(e)}
@@ -829,13 +1006,26 @@ export function StudioView({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="block text-xs text-slate-300">فكرة / موضوع الفيديو</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs text-slate-300">فكرة / موضوع الفيديو</label>
+                    <button
+                      type="button"
+                      disabled={suggestingTopics}
+                      onClick={() => void handleSuggestTopicsClick(newProjTopic || topicHint)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>{suggestingTopics ? 'جاري الاقتراح...' : 'اقترح مواضيع'}</span>
+                    </button>
+                  </div>
                   <textarea
                     rows={2}
-                    required
                     value={newProjTopic}
-                    onChange={(e) => setNewProjTopic(e.target.value)}
-                    placeholder="اشرح باختصار فكرة الحلقة ليصيغها الـAPI بنفس أسلوب المرجع..."
+                    onChange={(e) => {
+                      setNewProjTopic(e.target.value);
+                      setTopicHint(e.target.value);
+                    }}
+                    placeholder="اكتب فكرة أو اضغط «اقترح مواضيع» ليقترح لك الـAPI مواضيع جاهزة..."
                     className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-blue-500"
                   />
                 </div>
@@ -873,17 +1063,32 @@ export function StudioView({
                 لا توجد مشاريع فيديوهات في مسار «{activeTrack.name}» بعد
               </h3>
               <p className="text-xs text-slate-400 max-w-xl mx-auto">
-                اضغط «إنشاء مشروع» لفتح شبكة الإنتاج الكاملة (الأفكار ← السكربت ← الصوت ← الكلمات
-                ← خطة المشاهد ← إنشاء الفيديو النهائي).
+                اضغط «اقترح مواضيع بالـAPI» لتختار فكرة جاهزة ويشغّل البرنامج خط الإنتاج كله
+                تلقائياً، أو أنشئ مشروعاً يدوياً.
               </p>
-              <button
-                type="button"
-                onClick={() => setNewProjectOpen(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-4 h-4" />
-                <span>إنشاء مشروع</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={suggestingTopics}
+                  onClick={() => void handleSuggestTopicsClick()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  {suggestingTopics ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>اقترح مواضيع بالـAPI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewProjectOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium border border-slate-700/80 bg-[#0B0F17] text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>إنشاء مشروع يدوي</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-5">
@@ -895,6 +1100,13 @@ export function StudioView({
                   project={activeProject}
                   toolsData={toolsData}
                   activeSubTab={subTab}
+                  autoRunningLabel={autoRunningLabel}
+                  onRunAutoPipeline={() =>
+                    void handleRunAutoPipelineForProject(
+                      activeProject.id,
+                      !activeProject.brief.topic.trim()
+                    )
+                  }
                   onSelectStyle={() => setSubTab('style')}
                   onSelectStage={(stage) => {
                     setStageError(null);

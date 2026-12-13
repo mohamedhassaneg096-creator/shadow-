@@ -649,6 +649,75 @@ export async function analyzeReferenceVideoFile(
   };
 }
 
+export async function suggestTopicsForTrackWithBrain(
+  trackId: string,
+  hint?: string
+): Promise<{ ok: boolean; topics: string[]; error?: string }> {
+  const store = loadStudioStore();
+  const track = store.tracks.find((t) => t.id === trackId) || store.tracks[0];
+  if (!track) {
+    return { ok: false, topics: [], error: 'مسار الأسلوب غير موجود' };
+  }
+
+  const styleBrief = buildStylePromptText(track);
+  const forbiddenBlock = track.style.forbidden.length
+    ? `\nقواعد وممنوعات الأسلوب:\n${track.style.forbidden.map((f) => `- ${f}`).join('\n')}`
+    : '';
+  const cleanHint = (hint || '').trim();
+  const prompt = [
+    'أنت منتج أفكار ومواضيع فيديوهات باللغة العربية.',
+    'اقترح 6 مواضيع فيديوهات قوية ومشوقة ومتوافقة تماماً مع الأسلوب التالي (بدون نماذج توليد صور):',
+    styleBrief,
+    forbiddenBlock,
+    cleanHint ? `\nتوجيه أو مجال يريده المستخدم: ${cleanHint}` : '',
+    '',
+    'أرجع JSON صالحاً فقط بدون أي شرح:',
+    '{"topics":["موضوع 1","موضوع 2","موضوع 3","موضوع 4","موضوع 5","موضوع 6"]}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const res = await invokeBrainPrompt({ role: 'planner', prompt, maxTokens: 1000 });
+  if (!res.ok || !res.text) {
+    return {
+      ok: false,
+      topics: [],
+      error: res.error || 'فشل اقتراح المواضيع عبر العقل المخطط',
+    };
+  }
+
+  let topics: string[] = [];
+  const match = res.text.match(/\{[\s\S]*\}/);
+  if (match) {
+    try {
+      const parsed = JSON.parse(match[0]) as { topics?: unknown; ideas?: unknown };
+      const arr = Array.isArray(parsed.topics)
+        ? parsed.topics
+        : Array.isArray(parsed.ideas)
+          ? parsed.ideas
+          : null;
+      if (arr) {
+        topics = arr.map((x) => String(x).trim()).filter(Boolean).slice(0, 6);
+      }
+    } catch {
+      // fallback below
+    }
+  }
+  if (topics.length === 0) {
+    topics = res.text
+      .split('\n')
+      .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+      .filter((l) => l.length > 6)
+      .slice(0, 6);
+  }
+
+  if (topics.length === 0) {
+    return { ok: false, topics: [], error: 'لم يُرجع النموذج قائمة مواضيع واضحة' };
+  }
+
+  return { ok: true, topics };
+}
+
 export async function generateProjectStageWithBrain(
   projectId: string,
   stage: 'ideas' | 'titles' | 'script' | 'plan'

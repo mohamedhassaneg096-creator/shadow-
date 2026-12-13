@@ -558,6 +558,10 @@ export interface ElectronAPI {
   deleteVideoProject: (projectId: string) => Promise<StudioStoreSnapshot>;
   pickProjectVoiceFile: (projectId: string) => Promise<StudioStoreSnapshot | null>;
   exportProjectScriptText: (projectId: string) => Promise<{ ok: boolean; filePath?: string }>;
+  suggestTrackTopics: (
+    trackId: string,
+    hint?: string
+  ) => Promise<{ ok: boolean; topics: string[]; error?: string }>;
   generateProjectStageWithBrain: (
     projectId: string,
     stage: 'ideas' | 'titles' | 'script' | 'plan'

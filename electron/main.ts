@@ -54,6 +54,7 @@ import {
   getStudioSnapshot,
   renderProjectVideoMp4WithFfmpeg,
   setStudioSelection,
+  suggestTopicsForTrackWithBrain,
   updateVideoProjectInStore,
   upsertStyleTrack,
 } from './studio';
@@ -777,6 +778,13 @@ function registerIpcHandlers(): void {
     broadcastStudioUpdated(next);
     return { ok: true, filePath: saved.filePath };
   });
+
+  ipcMain.handle(
+    'studio:suggest-topics',
+    async (_event, trackId: string, hint?: string) => {
+      return suggestTopicsForTrackWithBrain(trackId, hint);
+    }
+  );
 
   ipcMain.handle(
     'studio:generate-stage',

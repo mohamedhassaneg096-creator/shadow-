@@ -289,7 +289,7 @@ export class LocalMcpServer {
           },
           serverInfo: {
             name: 'VideoStudio',
-            version: '1.7.0',
+            version: '1.8.0',
           },
         },
       };

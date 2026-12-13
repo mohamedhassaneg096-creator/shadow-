@@ -557,13 +557,20 @@ export default function App() {
     durationSec?: number;
     aspectRatio?: '16:9' | '9:16';
     writingReference?: string;
-  }) => {
+  }): Promise<string | null> => {
     if (!window.electronAPI) {
-      setStudio((prev) => (prev ? createPreviewVideoProject(prev, input) : prev));
-      return;
+      let createdId: string | null = null;
+      setStudio((prev) => {
+        if (!prev) return prev;
+        const next = createPreviewVideoProject(prev, input);
+        createdId = next.activeProjectId;
+        return next;
+      });
+      return createdId;
     }
     const next = await window.electronAPI.createVideoProject(input);
     setStudio(next);
+    return next.activeProjectId;
   };
 
   const handleUpdateVideoProject = async (
@@ -611,6 +618,26 @@ export default function App() {
       return { ok: false };
     }
     return window.electronAPI.exportProjectScriptText(projectId);
+  };
+
+  const handleSuggestTopics = async (trackId: string, hint?: string) => {
+    if (!window.electronAPI) {
+      return {
+        ok: false,
+        topics: [],
+        error:
+          'اقتراح المواضيع تلقائياً بالـAPI يعمل في نسخة VideoStudio المثبتة حيث يُحفظ مفتاحك بأمان.',
+      };
+    }
+    try {
+      const res = await window.electronAPI.suggestTrackTopics(trackId, hint);
+      if (!res.ok && res.error) logError('استوديو الفيديو', res.error);
+      return res;
+    } catch (err) {
+      logError('استوديو الفيديو', err);
+      const classified = classifyError(err);
+      return { ok: false, topics: [], error: `${classified.code}: ${classified.description}` };
+    }
   };
 
   const handleGenerateProjectStageWithBrain = async (
@@ -750,7 +777,7 @@ export default function App() {
         checkedAt: new Date().toISOString(),
         repo: githubRepo,
         branch,
-        currentVersion: '1.7.0',
+        currentVersion: '1.8.0',
         remoteVersion: null,
         commitSha: null,
         treeSha: null,
@@ -984,6 +1011,7 @@ export default function App() {
               onDeleteProject={handleDeleteVideoProject}
               onPickVoiceFile={handlePickProjectVoiceFile}
               onExportScriptText={handleExportProjectScriptText}
+              onSuggestTopics={handleSuggestTopics}
               onGenerateStageWithBrain={handleGenerateProjectStageWithBrain}
               onExportVideoBundle={handleExportVideoBundle}
               onRenderVideoMp4={handleRenderVideoMp4}

@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCircle2, Circle, Wrench } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Circle, Loader2, Sparkles, Wrench } from 'lucide-react';
 import type {
   StyleTrack,
   ToolsStoreData,
@@ -25,6 +25,8 @@ interface PipelineNetworkGridProps {
   project: VideoProductionProject;
   toolsData?: ToolsStoreData;
   activeSubTab: 'projects' | 'style';
+  autoRunningLabel?: string | null;
+  onRunAutoPipeline?: () => void;
   onSelectStyle: () => void;
   onSelectStage: (stage: VideoStageId) => void;
 }
@@ -35,6 +37,8 @@ export function PipelineNetworkGrid({
   project,
   toolsData,
   activeSubTab,
+  autoRunningLabel,
+  onRunAutoPipeline,
   onSelectStyle,
   onSelectStage,
 }: PipelineNetworkGridProps) {
@@ -232,11 +236,28 @@ export function PipelineNetworkGrid({
             اضغط على أي عقدة للانتقال المباشر وتنفيذها · المسار بالكود فقط بدون نماذج توليد صور
           </p>
         </div>
-        <div className="text-xs text-slate-400 tabular-nums">
-          المكتمل:{' '}
-          <span className="text-slate-100 font-semibold">
-            {nodes.filter((n) => n.status === 'done').length} / {nodes.length}
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          {onRunAutoPipeline && (
+            <button
+              type="button"
+              disabled={Boolean(autoRunningLabel)}
+              onClick={onRunAutoPipeline}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {autoRunningLabel ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{autoRunningLabel || 'تشغيل تلقائي كامل بالـAPI'}</span>
+            </button>
+          )}
+          <div className="text-xs text-slate-400 tabular-nums">
+            المكتمل:{' '}
+            <span className="text-slate-100 font-semibold">
+              {nodes.filter((n) => n.status === 'done').length} / {nodes.length}
+            </span>
+          </div>
         </div>
       </div>
 

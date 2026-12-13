@@ -162,6 +162,12 @@ const electronAPI: ElectronAPI = {
       ok: boolean;
       filePath?: string;
     }>,
+  suggestTrackTopics: (trackId: string, hint?: string) =>
+    ipcRenderer.invoke('studio:suggest-topics', trackId, hint) as Promise<{
+      ok: boolean;
+      topics: string[];
+      error?: string;
+    }>,
   generateProjectStageWithBrain: (
     projectId: string,
     stage: 'ideas' | 'titles' | 'script' | 'plan'

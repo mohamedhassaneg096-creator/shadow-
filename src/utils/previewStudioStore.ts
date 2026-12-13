@@ -403,7 +403,7 @@ export function createPreviewAppSnapshot(): AppStateSnapshot {
       completed: 0,
       total: 0,
     },
-    appVersion: '1.7.0',
+    appVersion: '1.8.0',
     recommendedModelId: null,
     userDataPath: 'تخزين معاينة المتصفح (localStorage)',
   };
