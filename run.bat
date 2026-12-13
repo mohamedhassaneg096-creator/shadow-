@@ -3,18 +3,21 @@ setlocal EnableExtensions
 chcp 65001 >nul
 
 set "APP_DIR=%~dp0"
-if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
+if "%APP_DIR:~-1%"=="\" if not "%APP_DIR:~-2%"==":\" set "APP_DIR=%APP_DIR:~0,-1%"
 cd /d "%APP_DIR%"
 set "VIDEOSTUDIO_DIR=%APP_DIR%"
 set "ELECTRON_RUN_AS_NODE="
 
 REM If running inside the installed Windows package, launch VideoStudio.exe directly
 if exist "%APP_DIR%\VideoStudio.exe" (
-  start "" "%APP_DIR%\VideoStudio.exe"
+  start "" /D "%APP_DIR%" "%APP_DIR%\VideoStudio.exe"
   exit /b 0
 )
-if exist "%APP_DIR%\..\..\VideoStudio.exe" (
-  start "" "%APP_DIR%\..\..\VideoStudio.exe"
+
+set "PARENT_EXE="
+for %%I in ("%APP_DIR%\..\..") do set "PARENT_EXE=%%~fI\VideoStudio.exe"
+if defined PARENT_EXE if exist "%PARENT_EXE%" (
+  for %%I in ("%APP_DIR%\..\..") do start "" /D "%%~fI" "%PARENT_EXE%"
   exit /b 0
 )
 
@@ -62,20 +65,20 @@ if "%NEED_BUILD%"=="1" (
 )
 
 if exist "%APP_DIR%\assets\icon.ico" (
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "$dir = $env:VIDEOSTUDIO_DIR.TrimEnd('\'); $ws = New-Object -ComObject WScript.Shell; $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VideoStudio.lnk'; $sc = $ws.CreateShortcut($lnk); $exe = Join-Path $dir 'node_modules\electron\dist\electron.exe'; if (Test-Path $exe) { $sc.TargetPath = $exe; $sc.Arguments = ('\"' + $dir + '\"'); } else { $sc.TargetPath = Join-Path $dir 'run.bat'; $sc.WindowStyle = 7; }; $sc.WorkingDirectory = $dir; $sc.IconLocation = Join-Path $dir 'assets\icon.ico'; $sc.Save()" >nul 2>&1
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$dir = $env:VIDEOSTUDIO_DIR.TrimEnd('\'); $ws = New-Object -ComObject WScript.Shell; $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VideoStudio.lnk'; $sc = $ws.CreateShortcut($lnk); $exe = Join-Path $dir 'node_modules\electron\dist\electron.exe'; if (Test-Path $exe) { $sc.TargetPath = $exe; $sc.Arguments = '.'; } else { $sc.TargetPath = Join-Path $dir 'run.bat'; $sc.WindowStyle = 7; }; $sc.WorkingDirectory = $dir; $sc.IconLocation = Join-Path $dir 'assets\icon.ico'; $sc.Save()" >nul 2>&1
 )
 
 if exist "%APP_DIR%\node_modules\electron\dist\electron.exe" (
-  start "" "%APP_DIR%\node_modules\electron\dist\electron.exe" "%APP_DIR%"
-  exit /b 0
+  start "" /D "%APP_DIR%" "%APP_DIR%\node_modules\electron\dist\electron.exe" .
+  if not errorlevel 1 exit /b 0
 )
 
 if exist "%APP_DIR%\node_modules\.bin\electron.cmd" (
-  start "" "%APP_DIR%\node_modules\.bin\electron.cmd" "%APP_DIR%"
-  exit /b 0
+  start "" /D "%APP_DIR%" "%APP_DIR%\node_modules\.bin\electron.cmd" .
+  if not errorlevel 1 exit /b 0
 )
 
-call npx electron "%APP_DIR%"
+call npx electron .
 if errorlevel 1 (
   echo [VideoStudio] Failed to launch VideoStudio.
   pause

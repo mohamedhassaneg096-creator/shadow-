@@ -374,11 +374,42 @@ function createMainWindow(): void {
     mainWindow = null;
   });
 
+  const shouldShowOnStart = !process.argv.includes('--hidden');
+  mainWindow.once('ready-to-show', () => {
+    if (shouldShowOnStart && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    if (errorCode === -3) return; // ERR_ABORTED
+    dialog.showErrorBox(
+      'VideoStudio - تعذر تحميل الواجهة',
+      `فشل تحميل واجهة التطبيق:\n${errorDescription} (${errorCode})\n${validatedURL}\n\nجرّب تشغيل run.bat --rebuild لإعادة بناء الملفات.`
+    );
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (isQuitting) return;
+    dialog.showErrorBox(
+      'VideoStudio - توقفت الواجهة',
+      `توقفت عملية الواجهة بشكل غير متوقع: ${details.reason} (code ${details.exitCode})`
+    );
+  });
+
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     void mainWindow.loadURL(devServerUrl);
   } else {
     const indexHtml = path.join(__dirname, '..', 'dist', 'index.html');
+    if (!fs.existsSync(indexHtml)) {
+      dialog.showErrorBox(
+        'VideoStudio - ملف الواجهة مفقود',
+        `لم يتم العثور على الملف:\n${indexHtml}\n\nشغّل run.bat --rebuild لبناء الواجهة ثم أعد فتح التطبيق.`
+      );
+      return;
+    }
     void mainWindow.loadFile(indexHtml);
   }
 }
