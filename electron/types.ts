@@ -228,6 +228,10 @@ export interface BrainTestResult {
   testedAt: string;
   ok: boolean;
   error: string | null;
+  errorCode?: string | null;
+  errorDescription?: string | null;
+  rawError?: string | null;
+  modelCount?: number | null;
   testedModel?: string | null;
   canSeeImages: boolean;
   imageNote: string | null;

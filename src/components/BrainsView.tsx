@@ -6,8 +6,6 @@ import {
   Copy,
   Eye,
   EyeOff,
-  Film,
-  Image as ImageIcon,
   KeyRound,
   Loader2,
   Pencil,
@@ -91,7 +89,6 @@ export function BrainsView({
   const [provider, setProvider] = useState<BrainProvider>('openrouter');
   const [baseUrl, setBaseUrl] = useState(PROVIDER_META.openrouter.defaultUrl);
   const [model, setModel] = useState('');
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -106,10 +103,9 @@ export function BrainsView({
   const openNewForm = (selectedProvider: BrainProvider = 'openrouter') => {
     setEditingId(undefined);
     setProvider(selectedProvider);
-    setName(PROVIDER_META[selectedProvider].label);
+    setName('');
     setBaseUrl(PROVIDER_META[selectedProvider].defaultUrl);
     setModel('');
-    setShowAdvanced(false);
     setApiKey('');
     setClearKey(false);
     setFormError(null);
@@ -122,41 +118,40 @@ export function BrainsView({
     setName(profile.name);
     setBaseUrl(profile.baseUrl);
     setModel(profile.model);
-    setShowAdvanced(Boolean(profile.model.trim()));
     setApiKey('');
     setClearKey(false);
     setFormError(null);
     setFormOpen(true);
   };
 
-  const handleProviderSwitch = (nextProvider: BrainProvider) => {
-    const prevDefaultName = PROVIDER_META[provider].label;
-    setProvider(nextProvider);
-    setBaseUrl(PROVIDER_META[nextProvider].defaultUrl);
-    if (!editingId) {
-      setModel('');
-      if (!name.trim() || name === prevDefaultName) {
-        setName(PROVIDER_META[nextProvider].label);
-      }
-    }
-  };
-
   const handleSubmitProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    if (!isDesktop) {
+      setFormError('الاختبار ده بيشتغل في النسخة المثبتة بس');
+      return;
+    }
     setSavingForm(true);
     try {
-      await onSaveProfile({
+      const prevIds = new Set(brains.profiles.map((p) => p.id));
+      const nextSnap = await onSaveProfile({
         id: editingId,
-        name,
+        name: name.trim() || undefined,
         provider,
-        baseUrl,
+        baseUrl: baseUrl.trim(),
         model: model.trim(),
         apiKey: apiKey.trim() || undefined,
         clearKey,
       });
+      const targetProfile =
+        (editingId && nextSnap.profiles.find((p) => p.id === editingId)) ||
+        nextSnap.profiles.find((p) => !prevIds.has(p.id)) ||
+        nextSnap.profiles[nextSnap.profiles.length - 1];
       setFormOpen(false);
       setApiKey('');
+      if (targetProfile) {
+        await handleTest(targetProfile.id);
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'تعذر حفظ بيانات الاتصال');
     } finally {
@@ -234,9 +229,8 @@ export function BrainsView({
         <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <div>
-              معاينة المتصفح — حفظ المفاتيح مشفرة على الجهاز، اختبار النماذج الفعلي، وتشغيل خادم
-              MCP على 127.0.0.1 تعمل داخل نسخة Windows المثبتة فقط.
+            <div className="font-medium text-amber-100">
+              الاختبار ده بيشتغل في النسخة المثبتة بس
             </div>
             {previewNotice && <div className="text-amber-300 font-medium">{previewNotice}</div>}
           </div>
@@ -279,10 +273,15 @@ export function BrainsView({
             >
               <option value="">غير محدد</option>
               {brains.profiles.length > 0 && (
-                <optgroup label="اتصالات API المجانية المحفوظة">
+                <optgroup label="اتصالات API المحفوظة">
                   {brains.profiles.map((p) => (
                     <option key={p.id} value={`api:${p.id}`}>
-                      {p.name} ({modelDisplayLabel(p)})
+                      {p.baseUrl} —{' '}
+                      {!p.testResult
+                        ? 'لسه متفحصش'
+                        : p.testResult.ok
+                          ? `متصل (${p.testResult.modelCount ?? 0} موديل)`
+                          : `فشل (${p.testResult.errorCode || 'UNKNOWN_ERROR'})`}
                     </option>
                   ))}
                 </optgroup>
@@ -329,12 +328,12 @@ export function BrainsView({
                       >
                         {p.name} ({modelDisplayLabel(p)}){' '}
                         {!p.testResult
-                          ? '— يتطلب اختباراً فعلياً'
+                          ? '— لسه متفحصش'
                           : !p.testResult.ok
-                            ? '— الاختبار فشل'
+                            ? `— فشل (${p.testResult.errorCode || 'UNKNOWN_ERROR'})`
                             : !p.testResult.canSeeImages
                               ? '— لا يرى الصور (ممنوع للمراجعة)'
-                              : '— يرى الصور ✓'}
+                              : '— متصل ويرى الصور ✓'}
                       </option>
                     );
                   })}
@@ -365,7 +364,7 @@ export function BrainsView({
         </div>
       </section>
 
-      {/* Add / Edit Free API Brain Form */}
+      {/* Add / Edit API Connection Form (Strictly 2 fields: API Key + Base URL + Single Test Button) */}
       {formOpen && (
         <form
           onSubmit={(e) => void handleSubmitProfile(e)}
@@ -373,7 +372,7 @@ export function BrainsView({
         >
           <div className="flex items-center justify-between gap-4">
             <h2 className="text-base font-semibold text-slate-100">
-              {editingId ? 'تعديل اتصال API' : 'ربط اتصال API مجاني'}
+              {editingId ? 'تعديل اتصال API' : 'ربط اتصال API'}
             </h2>
             <button
               type="button"
@@ -384,51 +383,13 @@ export function BrainsView({
             </button>
           </div>
 
-          {/* Provider Selector */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-            {PROVIDER_ORDER.map((prov) => (
-              <button
-                key={prov}
-                type="button"
-                onClick={() => handleProviderSwitch(prov)}
-                className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                  provider === prov
-                    ? 'border-blue-500/60 bg-blue-600/15 text-blue-300'
-                    : 'border-slate-800 bg-[#0B0F17] text-slate-300 hover:border-slate-700'
-                }`}
-              >
-                {PROVIDER_META[prov].label}
-              </button>
-            ))}
-          </div>
-
-          <p className="text-xs text-slate-400 bg-[#0B0F17] border border-slate-800 rounded-lg px-3.5 py-2.5">
-            {PROVIDER_META[provider].hint}
-          </p>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label htmlFor="brain-name" className="block text-xs font-medium text-slate-300">
-                الاسم التعريفي
-              </label>
-              <input
-                id="brain-name"
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={PROVIDER_META[provider].label}
-                className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-
-            <div className="space-y-1.5">
               <label htmlFor="brain-key" className="block text-xs font-medium text-slate-300">
-                مفتاح الاتصال (API Key){' '}
+                المفتاح (API Key){' '}
                 {editingProfile?.hasKey && !clearKey
                   ? `(محفوظ مشفراً: ${editingProfile.maskedKey})`
-                  : PROVIDER_META[provider].keyRequired
-                    ? '(انسخ المفتاح هنا)'
-                    : '(اختياري — اتركه فارغاً إن لم يطلبه الرابط)'}
+                  : ''}
               </label>
               <input
                 id="brain-key"
@@ -458,54 +419,27 @@ export function BrainsView({
               )}
             </div>
 
-            {(provider === 'openai_compatible' || provider === 'freellmapi' || showAdvanced) && (
-              <div className="space-y-1.5 md:col-span-2">
-                <label htmlFor="brain-url" className="block text-xs font-medium text-slate-300">
-                  رابط الواجهة (Base URL)
-                </label>
-                <input
-                  id="brain-url"
-                  type="url"
-                  dir="ltr"
-                  disabled={provider === 'gemini'}
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder={PROVIDER_META[provider].defaultUrl}
-                  className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 disabled:opacity-60 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            )}
+            <div className="space-y-1.5">
+              <label htmlFor="brain-url" className="block text-xs font-medium text-slate-300">
+                رابط الواجهة (Base URL)
+              </label>
+              <input
+                id="brain-url"
+                type="url"
+                dir="ltr"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="https://openrouter.ai/api/v1"
+                className="w-full rounded-lg border border-slate-700/80 bg-[#0B0F17] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
+              />
+            </div>
           </div>
 
-          {/* Optional Advanced Override (Never Required) */}
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={() => setShowAdvanced((v) => !v)}
-              className="text-xs text-slate-400 hover:text-slate-200 underline underline-offset-4 cursor-pointer"
-            >
-              {showAdvanced
-                ? 'إخفاء الخيار المتقدم (اختيار النموذج تلقائياً)'
-                : 'خيار متقدم (اختياري): تحديد اسم نموذج مخصص بدلاً من التلقائي المجاني'}
-            </button>
-
-            {showAdvanced && (
-              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0B0F17] p-4">
-                <label htmlFor="brain-model" className="block text-xs font-medium text-slate-300">
-                  معرف النموذج المخصص (اتركه فارغاً للتشغيل المجاني التلقائي)
-                </label>
-                <input
-                  id="brain-model"
-                  type="text"
-                  dir="ltr"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="اتركه فارغاً لاختيار نموذج مجاني تلقائياً"
-                  className="w-full rounded-lg border border-slate-700/80 bg-[#111827] px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            )}
-          </div>
+          {!isDesktop && (
+            <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-500/30 rounded-lg px-3 py-2">
+              الاختبار ده بيشتغل في النسخة المثبتة بس
+            </div>
+          )}
 
           {formError && (
             <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-500/30 rounded-lg px-3 py-2">
@@ -513,20 +447,22 @@ export function BrainsView({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-4 pt-2 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-800/80">
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>يُحفظ المفتاح محلياً مشفراً بتشفير النظام ولا يظهر في التقارير</span>
+              <span>يُحفظ المفتاح محلياً مشفراً — الاختبار خفيف عبر GET /models بدون رصيد</span>
             </div>
 
-            <button
-              type="submit"
-              disabled={savingForm}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              {savingForm && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>{editingId ? 'حفظ التعديلات' : 'حفظ والربط'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={savingForm}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {savingForm && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>اختبار الاتصال</span>
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -542,8 +478,8 @@ export function BrainsView({
         {brains.profiles.length === 0 ? (
           <div className="rounded-xl border border-slate-800/90 bg-[#111827] p-8 text-center space-y-3">
             <p className="text-sm text-slate-300">
-              لم تربط أي API بعد. اختر أحد المزوّدين المجانيين بالأسفل، الصق المفتاح أو الرابط فقط
-              بدون الحاجة لكتابة اسم نموذج، ثم اضغط «اختبار فعلي» للتأكد من الاتصال.
+              لم تربط أي API بعد. أضف المفتاح (API Key) ورابط الواجهة (Base URL) ثم اضغط «اختبار
+              الاتصال».
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               {PROVIDER_ORDER.map((prov) => (
@@ -566,58 +502,46 @@ export function BrainsView({
 
               return (
                 <div key={profile.id} className="p-5 space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div className="space-y-1 min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <h3 className="text-base font-semibold text-slate-100">
-                          {profile.name}
-                        </h3>
-                        <span className="text-xs text-slate-400">
-                          {PROVIDER_META[profile.provider].label}
-                        </span>
-                        <span className="text-slate-600" aria-hidden="true">
-                          ·
-                        </span>
-                        <span dir="ltr" className="text-xs font-mono text-slate-300">
-                          {modelDisplayLabel(profile)}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
-                        <span dir="ltr" className="font-mono text-slate-400">
-                          {profile.baseUrl}
-                        </span>
-                        <span className="text-slate-600" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <KeyRound className="w-3.5 h-3.5 text-slate-500" />
-                          <span dir="ltr" className="font-mono">
-                            {profile.hasKey ? profile.maskedKey : 'بدون مفتاح'}
-                          </span>
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-4 space-y-1">
+                      <div className="text-xs text-slate-400">المفتاح (API Key)</div>
+                      <div className="rounded-lg border border-slate-800 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-slate-200 flex items-center gap-2">
+                        <KeyRound className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span dir="ltr" className="truncate">
+                          {profile.hasKey ? profile.maskedKey : 'بدون مفتاح'}
                         </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="md:col-span-5 space-y-1">
+                      <div className="text-xs text-slate-400">رابط الواجهة (Base URL)</div>
+                      <div
+                        dir="ltr"
+                        className="rounded-lg border border-slate-800 bg-[#0B0F17] px-3 py-2 text-xs font-mono text-slate-200 truncate"
+                      >
+                        {profile.baseUrl}
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-3 flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={isTesting}
                         onClick={() => void handleTest(profile.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600/15 border border-blue-500/40 text-blue-300 hover:bg-blue-600/25 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-blue-600/15 border border-blue-500/40 text-blue-300 hover:bg-blue-600/25 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                       >
                         {isTesting ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                         ) : (
-                          <RefreshCw className="w-3.5 h-3.5" />
+                          <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                         )}
-                        <span>اختبار فعلي</span>
+                        <span>اختبار الاتصال</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => openEditForm(profile)}
-                        className="p-2 rounded-lg border border-slate-700/80 bg-[#0B0F17] text-slate-300 hover:bg-slate-800 transition-colors cursor-pointer"
+                        className="p-2 rounded-lg border border-slate-700/80 bg-[#0B0F17] text-slate-300 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
                         title="تعديل"
                       >
                         <Pencil className="w-3.5 h-3.5" />
@@ -626,7 +550,7 @@ export function BrainsView({
                       <button
                         type="button"
                         onClick={() => void onDeleteProfile(profile.id)}
-                        className="p-2 rounded-lg border border-slate-700/80 bg-[#0B0F17] text-slate-400 hover:text-red-400 hover:border-red-500/40 transition-colors cursor-pointer"
+                        className="p-2 rounded-lg border border-slate-700/80 bg-[#0B0F17] text-slate-400 hover:text-red-400 hover:border-red-500/40 transition-colors cursor-pointer shrink-0"
                         title="حذف"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -634,83 +558,68 @@ export function BrainsView({
                     </div>
                   </div>
 
-                  {/* Real Probe Result */}
-                  {tr && (
-                    <div className="rounded-lg border border-slate-800 bg-[#0B0F17] px-4 py-3 space-y-2">
-                      <div className="flex flex-wrap items-center gap-4 text-xs">
-                        {tr.ok ? (
-                          <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
-                            <span>متصل فعلياً ({tr.latencyMs} ms)</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-red-400 font-medium">
-                            <XCircle className="w-4 h-4 shrink-0" />
-                            <span>فشل الاتصال</span>
-                          </span>
-                        )}
-
-                        {tr.testedModel && (
+                  {/* Honest Connection Status */}
+                  <div className="rounded-lg border border-slate-800 bg-[#0B0F17] px-4 py-3 space-y-2">
+                    {!tr ? (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        <span>لسه متفحصش</span>
+                        {!isDesktop && (
                           <>
-                            <span className="text-slate-700" aria-hidden="true">
-                              |
-                            </span>
-                            <span dir="ltr" className="font-mono text-slate-300">
-                              {tr.testedModel}
-                            </span>
-                          </>
-                        )}
-
-                        {tr.ok && (
-                          <>
-                            <span className="text-slate-700" aria-hidden="true">
-                              |
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1.5 font-medium ${
-                                tr.canSeeImages ? 'text-emerald-400' : 'text-amber-400'
-                              }`}
-                            >
-                              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {tr.canSeeImages ? 'يرى الصور' : 'لا يرى الصور'}
-                              </span>
-                            </span>
-
-                            <span className="text-slate-700" aria-hidden="true">
-                              |
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1.5 font-medium ${
-                                tr.canSeeVideo ? 'text-emerald-400' : 'text-slate-400'
-                              }`}
-                            >
-                              <Film className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {tr.canSeeVideo ? 'يرى الفيديو' : 'لا يرى الفيديو'}
-                              </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-amber-300">
+                              الاختبار ده بيشتغل في النسخة المثبتة بس
                             </span>
                           </>
                         )}
                       </div>
-
-                      {!tr.ok && tr.error && (
-                        <div
-                          dir="ltr"
-                          className="text-xs font-mono text-red-300 break-words whitespace-pre-wrap"
-                        >
-                          {tr.error}
+                    ) : tr.ok ? (
+                      <div className="flex flex-wrap items-center gap-4 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>متصل</span>
+                        </span>
+                        <span className="text-slate-700" aria-hidden="true">
+                          |
+                        </span>
+                        <span className="text-slate-200 tabular-nums">
+                          عدد الموديلات: {tr.modelCount ?? 0}
+                        </span>
+                        <span className="text-slate-700" aria-hidden="true">
+                          |
+                        </span>
+                        <span className="text-slate-400 tabular-nums">{tr.latencyMs} ms</span>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 text-red-400 font-medium">
+                            <XCircle className="w-4 h-4 shrink-0" />
+                            <span>فشل</span>
+                          </span>
+                          {tr.errorCode && (
+                            <>
+                              <span className="text-slate-700" aria-hidden="true">
+                                |
+                              </span>
+                              <span dir="ltr" className="font-mono text-red-300 font-semibold">
+                                {tr.errorCode}
+                              </span>
+                            </>
+                          )}
+                          {(tr.errorDescription || tr.error) && (
+                            <>
+                              <span className="text-slate-700" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-red-200">
+                                {tr.errorDescription || tr.error}
+                              </span>
+                            </>
+                          )}
                         </div>
-                      )}
-
-                      {tr.ok && (tr.imageNote || tr.videoNote) && (
-                        <div className="text-xs text-slate-400 space-y-0.5">
-                          {tr.imageNote && <div>نتيجة فحص الصور: {tr.imageNote}</div>}
-                          {tr.videoNote && <div>نتيجة فحص الفيديو: {tr.videoNote}</div>}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
             })}

@@ -77,10 +77,20 @@ function formatBytes(bytes: number): string {
 function StatusLabel({
   status,
   isDesktop = true,
+  checkedAt = null,
 }: {
   status: ToolStatus;
   isDesktop?: boolean;
+  checkedAt?: string | null;
 }) {
+  if (!isDesktop || !checkedAt) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
+        <MinusCircle className="w-4 h-4 shrink-0" />
+        <span>لسه متفحصش</span>
+      </span>
+    );
+  }
   if (status === 'working') {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 whitespace-nowrap shrink-0">
@@ -100,7 +110,7 @@ function StatusLabel({
   return (
     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
       <MinusCircle className="w-4 h-4 shrink-0" />
-      <span>{isDesktop ? 'ناقصة' : 'غير مفحوص (معاينة)'}</span>
+      <span>ناقصة</span>
     </span>
   );
 }
@@ -506,7 +516,11 @@ export function ToolsView({
                       <h2 className="text-base font-semibold text-slate-100">
                         {tool.name}
                       </h2>
-                      <StatusLabel status={tool.status} isDesktop={isDesktop} />
+                      <StatusLabel
+                        status={tool.status}
+                        isDesktop={isDesktop}
+                        checkedAt={tool.checkedAt}
+                      />
                       <span className="text-slate-600" aria-hidden="true">
                         ·
                       </span>

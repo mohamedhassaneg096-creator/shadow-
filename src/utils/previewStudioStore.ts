@@ -385,7 +385,7 @@ export function createPreviewAppSnapshot(): AppStateSnapshot {
       completed: 0,
       total: 0,
     },
-    appVersion: '1.3.0',
+    appVersion: '1.4.0',
     recommendedModelId: null,
     userDataPath: 'تخزين معاينة المتصفح (localStorage)',
   };
@@ -497,6 +497,7 @@ export function testPreviewBrainProfile(
   current: BrainsSnapshot,
   id: string
 ): BrainsSnapshot {
+  const msg = 'الاختبار ده بيشتغل في النسخة المثبتة بس';
   const profiles = current.profiles.map((p) =>
     p.id === id
       ? {
@@ -504,8 +505,11 @@ export function testPreviewBrainProfile(
           testResult: {
             testedAt: new Date().toISOString(),
             ok: false,
-            error:
-              'الاختبار الفعلي للاتصال ورؤية الصور والفيديو يعمل داخل نسخة سطح المكتب المثبتة على Windows فقط.',
+            error: msg,
+            errorCode: 'UNKNOWN_ERROR',
+            errorDescription: msg,
+            rawError: msg,
+            modelCount: null,
             testedModel: null,
             canSeeImages: false,
             imageNote: null,

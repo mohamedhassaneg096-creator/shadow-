@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import {
+  classifyError,
+  formatRawError,
+  type AppErrorCode,
+  type ErrorLogEntry,
+} from '../electron/errorClassifier';
 import { BrainsView } from './components/BrainsView';
+import { ErrorLogDrawer } from './components/ErrorLogDrawer';
 import { SettingsView } from './components/SettingsView';
 import { ActiveTab, Sidebar } from './components/Sidebar';
 import { StudioView } from './components/StudioView';
@@ -49,6 +56,33 @@ import type {
   VideoProductionProject,
 } from './types/electron';
 
+const ERROR_LOG_STORAGE_KEY = 'videostudio_error_log_v1';
+const MAX_ERROR_LOG_ENTRIES = 200;
+
+function loadErrorLogs(): ErrorLogEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ERROR_LOG_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ErrorLogEntry[]).slice(0, MAX_ERROR_LOG_ENTRIES) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveErrorLogs(entries: ErrorLogEntry[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      ERROR_LOG_STORAGE_KEY,
+      JSON.stringify(entries.slice(0, MAX_ERROR_LOG_ENTRIES))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export default function App() {
   const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI);
   const [activeTab, setActiveTab] = useState<ActiveTab>('tools');
@@ -72,6 +106,47 @@ export default function App() {
   const [startupNotice, setStartupNotice] = useState<StartupVersionNotice | null>(null);
   const [installProgress, setInstallProgress] = useState<InstallProgressEvent | null>(null);
   const [installLogs, setInstallLogs] = useState<string[]>([]);
+  const [errorLogs, setErrorLogs] = useState<ErrorLogEntry[]>(() => loadErrorLogs());
+  const loggedSignaturesRef = useRef<Set<string>>(new Set());
+
+  const logError = useCallback(
+    (
+      section: string,
+      error: unknown,
+      override?: {
+        code?: AppErrorCode;
+        description?: string;
+        rawError?: string;
+        dedupeKey?: string;
+      }
+    ) => {
+      if (override?.dedupeKey) {
+        if (loggedSignaturesRef.current.has(override.dedupeKey)) return;
+        loggedSignaturesRef.current.add(override.dedupeKey);
+      }
+      const classified = classifyError(error);
+      const entry: ErrorLogEntry = {
+        id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        code: override?.code ?? classified.code,
+        description: override?.description ?? classified.description,
+        section,
+        timestamp: new Date().toISOString(),
+        rawError: override?.rawError ?? classified.rawError ?? formatRawError(error),
+      };
+      setErrorLogs((prev) => {
+        const next = [entry, ...prev].slice(0, MAX_ERROR_LOG_ENTRIES);
+        saveErrorLogs(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleClearErrorLogs = useCallback(() => {
+    loggedSignaturesRef.current.clear();
+    setErrorLogs([]);
+    saveErrorLogs([]);
+  }, []);
 
   const refreshInitialState = useCallback(async () => {
     if (!window.electronAPI) return;
@@ -89,9 +164,11 @@ export default function App() {
       setDeltaBackups(backupsList);
       if (notice) setStartupNotice(notice);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'تعذر قراءة حالة النظام');
+      const classified = classifyError(err);
+      setLoadError(`${classified.code}: ${classified.description}`);
+      logError('النظام', err);
     }
-  }, []);
+  }, [logError]);
 
   useEffect(() => {
     if (!window.electronAPI) return;
@@ -158,14 +235,52 @@ export default function App() {
     };
   }, [refreshInitialState]);
 
+  useEffect(() => {
+    const onWindowError = (event: ErrorEvent) => {
+      logError('النظام', event.error ?? event.message);
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      logError('النظام', event.reason);
+    };
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, [logError]);
+
+  useEffect(() => {
+    if (!isElectron || !brains || brains.mcp.running || !brains.mcp.error) return;
+    logError('الايجنت', brains.mcp.error, {
+      dedupeKey: `mcp:${brains.mcp.error}`,
+    });
+  }, [isElectron, brains, logError]);
+
+  useEffect(() => {
+    if (!isElectron || !snapshot) return;
+    for (const tool of Object.values(snapshot.toolsData.tools)) {
+      if (tool.status === 'broken' && tool.checkedAt) {
+        const raw = tool.error || `${tool.id}: broken`;
+        logError('الأدوات', raw, {
+          dedupeKey: `tool:${tool.id}:${tool.checkedAt}:${raw}`,
+        });
+      }
+    }
+  }, [isElectron, snapshot, logError]);
+
   const handleRescanAll = async () => {
     if (!window.electronAPI) {
       setPreviewNotice('فحص أدوات الجهاز الفعلي يعمل داخل نسخة Windows المثبتة فقط.');
       return;
     }
-    const updated = await window.electronAPI.rescanAllTools();
-    setSnapshot((prev) => (prev ? { ...prev, toolsData: updated } : prev));
-    await refreshInitialState();
+    try {
+      const updated = await window.electronAPI.rescanAllTools();
+      setSnapshot((prev) => (prev ? { ...prev, toolsData: updated } : prev));
+      await refreshInitialState();
+    } catch (err) {
+      logError('الأدوات', err);
+    }
   };
 
   const handlePickManualPath = async (toolId: ToolId) => {
@@ -173,22 +288,26 @@ export default function App() {
       setPreviewNotice('تحديد المسارات من القرص يعمل داخل نسخة Windows المثبتة فقط.');
       return;
     }
-    const updatedRecord = await window.electronAPI.pickAndVerifyToolPath(toolId);
-    if (!updatedRecord) return;
-    setSnapshot((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        toolsData: {
-          ...prev.toolsData,
-          tools: {
-            ...prev.toolsData.tools,
-            [toolId]: updatedRecord,
+    try {
+      const updatedRecord = await window.electronAPI.pickAndVerifyToolPath(toolId);
+      if (!updatedRecord) return;
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          toolsData: {
+            ...prev.toolsData,
+            tools: {
+              ...prev.toolsData.tools,
+              [toolId]: updatedRecord,
+            },
           },
-        },
-      };
-    });
-    await refreshInitialState();
+        };
+      });
+      await refreshInitialState();
+    } catch (err) {
+      logError('الأدوات', err);
+    }
   };
 
   const handleSaveSettings = async (partial: Partial<AppSettings>) => {
@@ -222,9 +341,16 @@ export default function App() {
       return;
     }
     setInstallLogs([]);
-    const res = await window.electronAPI.installAndVerifyTool(toolId);
-    setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
-    await refreshInitialState();
+    try {
+      const res = await window.electronAPI.installAndVerifyTool(toolId);
+      setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
+      if (!res.ok && res.error) {
+        logError('الأدوات', res.error);
+      }
+      await refreshInitialState();
+    } catch (err) {
+      logError('الأدوات', err);
+    }
   };
 
   const handleRunOrderedSetup = async () => {
@@ -233,9 +359,16 @@ export default function App() {
       return;
     }
     setInstallLogs([]);
-    const res = await window.electronAPI.runOrderedAutoSetup();
-    setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
-    await refreshInitialState();
+    try {
+      const res = await window.electronAPI.runOrderedAutoSetup();
+      setSnapshot((prev) => (prev ? { ...prev, toolsData: res.toolsData } : prev));
+      if (!res.ok && res.error) {
+        logError('الأدوات', res.error);
+      }
+      await refreshInitialState();
+    } catch (err) {
+      logError('الأدوات', err);
+    }
   };
 
   const handleClearInstallLog = () => {
@@ -249,9 +382,14 @@ export default function App() {
       setBrains(next);
       return next;
     }
-    const next = await window.electronAPI.saveBrainProfile(input);
-    setBrains(next);
-    return next;
+    try {
+      const next = await window.electronAPI.saveBrainProfile(input);
+      setBrains(next);
+      return next;
+    } catch (err) {
+      logError('مفاتيح API', err);
+      throw err;
+    }
   };
 
   const handleDeleteBrainProfile = async (id: string) => {
@@ -267,11 +405,24 @@ export default function App() {
 
   const handleTestBrainProfile = async (id: string) => {
     if (!window.electronAPI) {
+      setPreviewNotice('الاختبار ده بيشتغل في النسخة المثبتة بس');
       setBrains((prev) => (prev ? testPreviewBrainProfile(prev, id) : prev));
       return;
     }
-    const res = await window.electronAPI.testBrainProfile(id);
-    setBrains(res.snapshot);
+    try {
+      const res = await window.electronAPI.testBrainProfile(id);
+      setBrains(res.snapshot);
+      if (!res.result.ok) {
+        const rawText = res.result.rawError || res.result.error || 'فشل اختبار الاتصال';
+        logError('مفاتيح API', rawText, {
+          code: (res.result.errorCode as AppErrorCode | null | undefined) ?? undefined,
+          description: res.result.errorDescription || res.result.error || undefined,
+          rawError: rawText,
+        });
+      }
+    } catch (err) {
+      logError('مفاتيح API', err);
+    }
   };
 
   const handleSetBrainRoles = async (roles: BrainRoleSelection) => {
@@ -280,9 +431,18 @@ export default function App() {
       setBrains(res.snapshot);
       return { ok: res.ok, error: res.error };
     }
-    const res = await window.electronAPI.setBrainRoles(roles);
-    setBrains(res.snapshot);
-    return { ok: res.ok, error: res.error };
+    try {
+      const res = await window.electronAPI.setBrainRoles(roles);
+      setBrains(res.snapshot);
+      if (!res.ok && res.error) {
+        logError('مفاتيح API', res.error);
+      }
+      return { ok: res.ok, error: res.error };
+    } catch (err) {
+      logError('مفاتيح API', err);
+      const classified = classifyError(err);
+      return { ok: false, error: `${classified.code}: ${classified.description}` };
+    }
   };
 
   const handleRegenerateMcpToken = async () => {
@@ -372,11 +532,20 @@ export default function App() {
           'تحليل الفيديو المرجعي واستخراج اللقطات عبر FFprobe/FFmpeg يعمل داخل البرنامج المثبت على Windows فقط.',
       };
     }
-    const res = await window.electronAPI.pickAndAnalyzeReferenceVideo(trackName);
-    if (res.snapshot) {
-      setStudio(res.snapshot);
+    try {
+      const res = await window.electronAPI.pickAndAnalyzeReferenceVideo(trackName);
+      if (res.snapshot) {
+        setStudio(res.snapshot);
+      }
+      if (!res.canceled && !res.ok && res.error) {
+        logError('استوديو الفيديو', res.error);
+      }
+      return { canceled: res.canceled, ok: res.ok, error: res.error };
+    } catch (err) {
+      logError('استوديو الفيديو', err);
+      const classified = classifyError(err);
+      return { ok: false, error: `${classified.code}: ${classified.description}` };
     }
-    return { canceled: res.canceled, ok: res.ok, error: res.error };
   };
 
   const handleCreateVideoProject = async (input: {
@@ -452,9 +621,18 @@ export default function App() {
           'توليد السكربت وخطة المشاهد بالعقل يتطلب تشغيل نسخة سطح المكتب المثبتة حيث تُحفظ المفاتيح مشفرة ويعمل خادم MCP.',
       };
     }
-    const res = await window.electronAPI.generateProjectStageWithBrain(projectId, stage);
-    setStudio(res.snapshot);
-    return { ok: res.ok, error: res.error };
+    try {
+      const res = await window.electronAPI.generateProjectStageWithBrain(projectId, stage);
+      setStudio(res.snapshot);
+      if (!res.ok && res.error) {
+        logError('استوديو الفيديو', res.error);
+      }
+      return { ok: res.ok, error: res.error };
+    } catch (err) {
+      logError('استوديو الفيديو', err);
+      const classified = classifyError(err);
+      return { ok: false, error: `${classified.code}: ${classified.description}` };
+    }
   };
 
   const handleCheckUpdates = async (githubRepo: string) => {
@@ -463,11 +641,18 @@ export default function App() {
       return;
     }
     setUpdateDownload(null);
-    const result = await window.electronAPI.checkForUpdates(githubRepo);
-    setUpdateCheck(result);
-    setSnapshot((prev) =>
-      prev ? { ...prev, settings: { ...prev.settings, githubRepo: githubRepo.trim() } } : prev
-    );
+    try {
+      const result = await window.electronAPI.checkForUpdates(githubRepo);
+      setUpdateCheck(result);
+      if (result.error) {
+        logError('التحديثات', result.error);
+      }
+      setSnapshot((prev) =>
+        prev ? { ...prev, settings: { ...prev.settings, githubRepo: githubRepo.trim() } } : prev
+      );
+    } catch (err) {
+      logError('التحديثات', err);
+    }
   };
 
   const handleDownloadUpdate = async (downloadUrl: string, assetName: string) => {
@@ -475,24 +660,35 @@ export default function App() {
       setPreviewNotice('تنزيل المثبت يعمل داخل نسخة Windows المثبتة فقط.');
       return;
     }
-    const res = await window.electronAPI.downloadUpdate(downloadUrl, assetName);
-    if (!res.ok && res.error) {
-      setUpdateDownload({
-        downloading: false,
-        downloadedBytes: 0,
-        totalBytes: null,
-        percent: null,
-        filePath: null,
-        error: res.error,
-      });
+    try {
+      const res = await window.electronAPI.downloadUpdate(downloadUrl, assetName);
+      if (!res.ok && res.error) {
+        logError('التحديثات', res.error);
+        setUpdateDownload({
+          downloading: false,
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: null,
+          filePath: null,
+          error: res.error,
+        });
+      }
+    } catch (err) {
+      logError('التحديثات', err);
     }
   };
 
   const handleInstallUpdate = async (filePath: string) => {
     if (!window.electronAPI) return;
-    const res = await window.electronAPI.installUpdate(filePath);
-    if (!res.ok && res.error) {
-      throw new Error(res.error);
+    try {
+      const res = await window.electronAPI.installUpdate(filePath);
+      if (!res.ok && res.error) {
+        logError('التحديثات', res.error);
+        throw new Error(res.error);
+      }
+    } catch (err) {
+      logError('التحديثات', err);
+      throw err;
     }
   };
 
@@ -516,7 +712,7 @@ export default function App() {
         checkedAt: new Date().toISOString(),
         repo: githubRepo,
         branch,
-        currentVersion: '1.3.0',
+        currentVersion: '1.4.0',
         remoteVersion: null,
         commitSha: null,
         treeSha: null,
@@ -535,20 +731,27 @@ export default function App() {
       return;
     }
     setDeltaDownload(null);
-    const result = await window.electronAPI.checkDeltaUpdate(githubRepo, branch);
-    setDeltaCheck(result);
-    setSnapshot((prev) =>
-      prev
-        ? {
-            ...prev,
-            settings: {
-              ...prev.settings,
-              githubRepo: githubRepo.trim(),
-              githubBranch: branch.trim() || 'main',
-            },
-          }
-        : prev
-    );
+    try {
+      const result = await window.electronAPI.checkDeltaUpdate(githubRepo, branch);
+      setDeltaCheck(result);
+      if (result.error) {
+        logError('التحديثات', result.error);
+      }
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                githubRepo: githubRepo.trim(),
+                githubBranch: branch.trim() || 'main',
+              },
+            }
+          : prev
+      );
+    } catch (err) {
+      logError('التحديثات', err);
+    }
   };
 
   const handleApplyDeltaUpdate = async (
@@ -557,9 +760,19 @@ export default function App() {
     checkResult: DeltaCheckResult
   ) => {
     if (!window.electronAPI) return;
-    const res = await window.electronAPI.stageAndApplyDeltaUpdate(githubRepo, branch, checkResult);
-    if (!res.ok && res.error) {
-      throw new Error(res.error);
+    try {
+      const res = await window.electronAPI.stageAndApplyDeltaUpdate(
+        githubRepo,
+        branch,
+        checkResult
+      );
+      if (!res.ok && res.error) {
+        logError('التحديثات', res.error);
+        throw new Error(res.error);
+      }
+    } catch (err) {
+      logError('التحديثات', err);
+      throw err;
     }
   };
 
@@ -572,11 +785,24 @@ export default function App() {
       };
     }
     setDeltaDownload(null);
-    const res = await window.electronAPI.runOneClickPatchUpdate();
-    if (res.checkResult) {
-      setDeltaCheck(res.checkResult);
+    try {
+      const res = await window.electronAPI.runOneClickPatchUpdate();
+      if (res.checkResult) {
+        setDeltaCheck(res.checkResult);
+      }
+      if (!res.ok && res.error) {
+        logError('التحديثات', res.error);
+      }
+      return res;
+    } catch (err) {
+      logError('التحديثات', err);
+      const classified = classifyError(err);
+      return {
+        ok: false,
+        status: 'error',
+        error: `${classified.code}: ${classified.description}`,
+      };
     }
-    return res;
   };
 
   const handleRefreshBackups = async () => {
@@ -584,15 +810,25 @@ export default function App() {
       setPreviewNotice('النسخ الاحتياطية للملفات تُدار داخل نسخة Windows المثبتة فقط.');
       return;
     }
-    const list = await window.electronAPI.listDeltaBackups();
-    setDeltaBackups(list);
+    try {
+      const list = await window.electronAPI.listDeltaBackups();
+      setDeltaBackups(list);
+    } catch (err) {
+      logError('التحديثات', err);
+    }
   };
 
   const handleRollbackToBackup = async (backupId: string) => {
     if (!window.electronAPI) return;
-    const res = await window.electronAPI.rollbackToBackup(backupId);
-    if (!res.ok && res.error) {
-      throw new Error(res.error);
+    try {
+      const res = await window.electronAPI.rollbackToBackup(backupId);
+      if (!res.ok && res.error) {
+        logError('التحديثات', res.error);
+        throw new Error(res.error);
+      }
+    } catch (err) {
+      logError('التحديثات', err);
+      throw err;
     }
   };
 
@@ -601,15 +837,30 @@ export default function App() {
       setPreviewNotice('اختيار ملف ZIP أو مجلد محلي للتحديث يعمل داخل نسخة Windows المثبتة فقط.');
       return;
     }
-    const res = await window.electronAPI.pickOfflineUpdateSource(mode);
-    if (res) setOfflineInspect(res);
+    try {
+      const res = await window.electronAPI.pickOfflineUpdateSource(mode);
+      if (res) {
+        setOfflineInspect(res);
+        if (res.error) {
+          logError('التحديثات', res.error);
+        }
+      }
+    } catch (err) {
+      logError('التحديثات', err);
+    }
   };
 
   const handleApplyOfflineUpdate = async (stagingId: string) => {
     if (!window.electronAPI) return;
-    const res = await window.electronAPI.applyOfflineStagedUpdate(stagingId);
-    if (!res.ok && res.error) {
-      throw new Error(res.error);
+    try {
+      const res = await window.electronAPI.applyOfflineStagedUpdate(stagingId);
+      if (!res.ok && res.error) {
+        logError('التحديثات', res.error);
+        throw new Error(res.error);
+      }
+    } catch (err) {
+      logError('التحديثات', err);
+      throw err;
     }
   };
 
@@ -729,6 +980,8 @@ export default function App() {
           )}
         </div>
       </main>
+
+      <ErrorLogDrawer entries={errorLogs} onClear={handleClearErrorLogs} />
     </div>
   );
 }
